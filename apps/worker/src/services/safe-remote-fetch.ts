@@ -104,6 +104,68 @@ export async function safeRemoteFetch(
   }
 }
 
+export class ResponseTooLargeError extends Error {
+  constructor(message = 'Response exceeds size limit') {
+    super(message)
+    this.name = 'ResponseTooLargeError'
+  }
+}
+
+export async function readResponseBytesLimited(
+  response: Response,
+  maxBytes: number,
+  tooLargeMessage?: string,
+): Promise<Uint8Array> {
+  const declaredLength = Number(response.headers.get('content-length') ?? 0)
+  if (declaredLength > maxBytes) throw new ResponseTooLargeError(tooLargeMessage)
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength > maxBytes) throw new ResponseTooLargeError(tooLargeMessage)
+    return bytes
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel()
+        throw new ResponseTooLargeError(tooLargeMessage)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+export async function readResponseTextLimited(
+  response: Response,
+  maxBytes: number,
+  tooLargeMessage?: string,
+): Promise<string> {
+  if (!response.body) {
+    const declaredLength = Number(response.headers.get('content-length') ?? 0)
+    if (declaredLength > maxBytes) throw new ResponseTooLargeError(tooLargeMessage)
+    const text = await response.text()
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new ResponseTooLargeError(tooLargeMessage)
+    }
+    return text
+  }
+  return new TextDecoder().decode(await readResponseBytesLimited(response, maxBytes, tooLargeMessage))
+}
+
 function isBlockedHostname(hostname: string): boolean {
   return hostname === 'localhost'
     || hostname.endsWith('.localhost')
@@ -132,7 +194,6 @@ function isBlockedIpv4(octets: number[]): boolean {
     || (a === 192 && b === 168)
     || (a === 198 && (b === 18 || b === 19))
     || a >= 224
-    || (a === 192 && b === 0 && octets[2] === 2)
     || (a === 198 && b === 51 && octets[2] === 100)
     || (a === 203 && b === 0 && octets[2] === 113)
 }

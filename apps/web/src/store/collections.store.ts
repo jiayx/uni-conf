@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { NodeCollection, NodeCollectionSummary, ProxyNode } from '@uni-conf/types'
 import { api } from '@/lib/api'
+import { removeById, runFetch } from './crud'
 
 interface CollectionsState {
   collections: NodeCollectionSummary[]
@@ -19,36 +20,21 @@ export const useCollectionsStore = create<CollectionsState>((set) => ({
   previews: {},
   loading: false,
   error: null,
-
-  fetchCollections: async () => {
-    set({ loading: true, error: null })
-    try {
-      const collections = await api.collections.list()
-      set({ collections, loading: false })
-    } catch (e) {
-      set({ error: e, loading: false })
-    }
-  },
-
+  fetchCollections: () => runFetch(set, 'collections', () => api.collections.list()),
   addCollection: async (data) => {
     const collection = await api.collections.create(data)
     set(s => ({ collections: [...s.collections, { ...collection, nodeCount: 0 }] }))
   },
-
   updateCollection: async (id, data) => {
     const updated = await api.collections.update(id, data)
     set(s => ({
-      collections: s.collections.map(collection =>
-        collection.id === id ? { ...updated, nodeCount: collection.nodeCount } : collection
-      ),
+      collections: s.collections.map(c => (c.id === id ? { ...updated, nodeCount: c.nodeCount } : c)),
     }))
   },
-
   deleteCollection: async (id) => {
     await api.collections.remove(id)
-    set(s => ({ collections: s.collections.filter(c => c.id !== id) }))
+    set(s => ({ collections: removeById(s.collections, id) }))
   },
-
   previewCollection: async (id) => {
     const nodes = await api.collections.preview(id)
     set(s => ({ previews: { ...s.previews, [id]: nodes } }))

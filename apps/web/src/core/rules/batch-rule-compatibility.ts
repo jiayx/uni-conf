@@ -22,8 +22,8 @@ export interface BatchRuleCompatibilitySummary {
 }
 
 export function summarizeBatchRuleCompatibility(
-  rules: BatchRuleCompatibilityInput[],
-  formats: ExportFormat[],
+  rules: readonly BatchRuleCompatibilityInput[],
+  formats: readonly ExportFormat[],
 ): BatchRuleCompatibilitySummary[] {
   return formats.map(format => {
     const summary: BatchRuleCompatibilitySummary = {

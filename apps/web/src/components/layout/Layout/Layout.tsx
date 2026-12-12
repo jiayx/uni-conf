@@ -5,6 +5,7 @@ import { Sidebar } from '../Sidebar/Sidebar'
 import { ConfirmDialogProvider } from '@/components/ui/ConfirmDialog/ConfirmDialog'
 import { SetupGuideDialog } from '@/components/onboarding/SetupGuideDialog/SetupGuideDialog'
 import { UnsavedChangesProvider } from '@/core/forms/UnsavedChangesProvider'
+import { SvgIcon } from '@/components/ui/Icons/Icons'
 import styles from './Layout.module.css'
 
 export function Layout() {
@@ -99,7 +100,7 @@ export function Layout() {
                 aria-controls="primary-navigation"
                 aria-expanded={sidebarOpen}
               >
-                <MenuIcon />
+                <SvgIcon name="menu" />
               </button>
               <div className={styles.mobileBrand}>
                 <img src="/favicon.svg?v=13" alt="" width="28" height="28" />
@@ -115,15 +116,5 @@ export function Layout() {
         <SetupGuideDialog />
       </UnsavedChangesProvider>
     </ConfirmDialogProvider>
-  )
-}
-
-function MenuIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="3" y1="12" x2="21" y2="12" />
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="3" y1="18" x2="21" y2="18" />
-    </svg>
   )
 }

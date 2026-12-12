@@ -106,3 +106,48 @@ export function Modal({
 export function ModalClose({ children }: { children: ReactElement }) {
   return <Dialog.Close asChild>{children}</Dialog.Close>
 }
+
+interface FormModalProps extends Omit<ModalProps, 'footer' | 'onOpenChange'> {
+  onClose: () => void
+  onSave: () => void | Promise<void>
+  saving?: boolean
+  saveLabel?: string
+  saveDisabled?: boolean
+  cancelLabel?: string
+  footerExtra?: ReactNode
+}
+
+export function FormModal({
+  onClose,
+  onSave,
+  saving = false,
+  saveLabel,
+  saveDisabled = false,
+  cancelLabel,
+  closeDisabled,
+  footerExtra,
+  ...props
+}: FormModalProps) {
+  const { t } = useTranslation()
+  const lockClose = closeDisabled ?? saving
+  return (
+    <Modal
+      {...props}
+      closeDisabled={lockClose}
+      onOpenChange={open => { if (!open) onClose() }}
+      footer={
+        <>
+          {footerExtra}
+          <ModalClose>
+            <Button variant="secondary" disabled={lockClose}>
+              {cancelLabel ?? t('common.cancel')}
+            </Button>
+          </ModalClose>
+          <Button loading={saving} disabled={saveDisabled} onClick={() => void onSave()}>
+            {saveLabel ?? t('common.save')}
+          </Button>
+        </>
+      }
+    />
+  )
+}

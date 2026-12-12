@@ -1,10 +1,7 @@
 import { Hono } from 'hono'
 import { html } from 'hono/html'
 import { buildExportData, getEnabledExportConfigByToken } from '../export-data'
-import { renderExportData } from '../generators/export-renderer'
 import { getAppSettings } from '../services/app-settings'
-import { findBlockingExportWarning } from '../services/export-validation'
-import { validateRenderedExport } from '../services/export-artifact-validation'
 import type { Env } from '../types'
 import {
   getExportFormatFromSubscriptionFilename,
@@ -16,33 +13,36 @@ import {
 import type { ExportFormat, ProxySource } from '@uni-conf/types'
 import {
   getConvertedRemoteRuleSet,
-  preflightRuleSetConversions,
   resolveRuleSetConversionSource,
   RuleSetConversionError,
 } from '../services/rule-set-conversion'
-import { buildExportRenderOptions, resolveExportRuleSetConversionPolicy } from '../services/export-options'
+import {
+  buildExportDeliveryResponse,
+  prepareExportDelivery,
+  resolveExportRuleSetConversionPolicy,
+} from '../services/export-delivery'
 import { DEFAULT_WORKSPACE_ID, defaultExportConfigId } from '../services/workspaces'
-import { buildContentEtag, requestMatchesEtag } from '../services/content-etag'
 
 export const subscriptionRouter = new Hono<{ Bindings: Env }>()
 
-// GET /sub/:token/rules/:ruleSetId/:filename
-// Token-scoped conversion endpoint used when the source and target clients use
-// different rule-set containers. It never silently broadens compound rules.
+const NO_STORE_CACHE = 'no-cache, no-store, must-revalidate'
+const CONVERSION_TARGETS: Record<string, 'singbox' | 'mihomo' | 'egern' | 'surge' | 'loon' | 'shadowrocket' | 'quantumultx'> = {
+  'singbox.json': 'singbox',
+  'mihomo.yaml': 'mihomo',
+  'egern.yaml': 'egern',
+  'surge.list': 'surge',
+  'loon.list': 'loon',
+  'shadowrocket.list': 'shadowrocket',
+  'quantumultx.list': 'quantumultx',
+}
+
 subscriptionRouter.get('/sub/:token/rules/:ruleSetId/:filename', async (c) => {
   const token = c.req.param('token')
-  const target =
-    c.req.param('filename') === 'singbox.json'
-      ? 'singbox'
-      : c.req.param('filename') === 'mihomo.yaml'
-        ? 'mihomo'
-        : c.req.param('filename') === 'egern.yaml'
-          ? 'egern'
-          : parseTextConversionTarget(c.req.param('filename'))
-  if (!target) return convertedRuleSetError('Unknown conversion target', 400, 'conversion_target_invalid')
+  const target = CONVERSION_TARGETS[c.req.param('filename')] ?? null
+  if (!target) return plainTextError('Unknown conversion target', 400, 'conversion_target_invalid')
 
   const config = await getEnabledExportConfigByToken(c.env.DB, token)
-  if (!config) return convertedRuleSetError('Subscription not found or disabled', 404, 'subscription_unavailable')
+  if (!config) return plainTextError('Subscription not found or disabled', 404, 'subscription_unavailable')
   const workspaceId = config.workspaceId ?? DEFAULT_WORKSPACE_ID
   const settings = await getAppSettings(c.env.DB, workspaceId)
   const conversionPolicy = resolveExportRuleSetConversionPolicy(config, settings.ruleSetConversionPolicy)
@@ -54,24 +54,25 @@ subscriptionRouter.get('/sub/:token/rules/:ruleSetId/:filename', async (c) => {
         ? requestedExportFormat
         : null
   if (!exportFormat) {
-    return convertedRuleSetError('Unknown export format context', 400, 'conversion_export_format_invalid')
+    return plainTextError('Unknown export format context', 400, 'conversion_export_format_invalid')
   }
   if (config.id !== defaultExportConfigId(workspaceId) && config.format !== exportFormat) {
-    return convertedRuleSetError('Export profile does not support this format', 404, 'subscription_format_mismatch')
+    return plainTextError('Export profile does not support this format', 404, 'subscription_format_mismatch')
   }
   const exportData = await buildExportData(c.env.DB, config, exportFormat, workspaceId)
-  const ruleSet = exportData.remoteSets.find((item) => item.id === c.req.param('ruleSetId') && item.enabled)
-  if (!ruleSet)
-    return convertedRuleSetError('Rule set is not included in this subscription', 404, 'rule_set_out_of_scope')
+  const ruleSet = exportData.remoteSets.find(item => item.id === c.req.param('ruleSetId') && item.enabled)
+  if (!ruleSet) {
+    return plainTextError('Rule set is not included in this subscription', 404, 'rule_set_out_of_scope')
+  }
   const conversion = resolveRuleSetConversionSource(ruleSet, exportFormat)
   if (!conversion || conversion.target !== target) {
-    return convertedRuleSetError('Rule set does not require this conversion target', 422, 'conversion_not_required')
+    return plainTextError('Rule set does not require this conversion target', 422, 'conversion_not_required')
   }
 
   try {
     const result = await getConvertedRemoteRuleSet(conversion.source, target, { kv: c.env.KV })
     if (conversionPolicy === 'strict' && result.skippedRuleCount > 0) {
-      return convertedRuleSetError(
+      return plainTextError(
         `Strict completeness mode rejected ${result.skippedRuleCount} unconverted rule${result.skippedRuleCount === 1 ? '' : 's'}`,
         409,
         'conversion_incomplete',
@@ -80,7 +81,7 @@ subscriptionRouter.get('/sub/:token/rules/:ruleSetId/:filename', async (c) => {
     return new Response(result.content, {
       headers: {
         'Content-Type': result.contentType,
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Cache-Control': NO_STORE_CACHE,
         'X-UniConf-Converted-Rules': String(result.convertedRuleCount),
         'X-UniConf-Skipped-Rules': String(result.skippedRuleCount),
         'X-UniConf-Skipped-Rule-Types': serializeSkippedRuleTypes(result.skippedRuleTypes),
@@ -89,40 +90,21 @@ subscriptionRouter.get('/sub/:token/rules/:ruleSetId/:filename', async (c) => {
     })
   } catch (error) {
     if (error instanceof RuleSetConversionError && error.code === 'too_large') {
-      return convertedRuleSetError(error.message, 413, 'conversion_source_too_large')
+      return plainTextError(error.message, 413, 'conversion_source_too_large')
     }
     if (error instanceof RuleSetConversionError && error.code === 'download_failed') {
-      return convertedRuleSetError(error.message, 502, 'conversion_upstream_unavailable')
+      return plainTextError(error.message, 502, 'conversion_upstream_unavailable')
     }
-    return convertedRuleSetError(
-      'Rule set cannot be converted without changing its meaning',
-      422,
-      'conversion_invalid_content',
-    )
+    return plainTextError('Rule set cannot be converted without changing its meaning', 422, 'conversion_invalid_content')
   }
 })
 
-function serializeSkippedRuleTypes(counts: Record<string, number>): string {
-  return Object.entries(counts)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 10)
-    .map(([type, count]) => `${type}=${count}`)
-    .join(',')
-}
-
-function parseTextConversionTarget(filename: string): 'surge' | 'loon' | 'shadowrocket' | 'quantumultx' | null {
-  const value = filename.endsWith('.list') ? filename.slice(0, -5) : ''
-  return ['surge', 'loon', 'shadowrocket', 'quantumultx'].includes(value)
-    ? (value as 'surge' | 'loon' | 'shadowrocket' | 'quantumultx')
-    : null
-}
-
-// Both public URLs share token checks, scope restrictions and rendering.
 subscriptionRouter.use('/sub/:token', async (c, next) => {
   await next()
   c.res.headers.set('Vary', 'User-Agent, Accept')
-  c.res.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate')
+  c.res.headers.set('Cache-Control', NO_STORE_CACHE)
 })
+
 subscriptionRouter.get('/sub/:token/:filename?', async (c) => {
   const token = c.req.param('token')
   const requestedFilename = c.req.param('filename')
@@ -143,26 +125,16 @@ subscriptionRouter.get('/sub/:token/:filename?', async (c) => {
   }
   const needsSelection = !requestedFilename && mode === 'config' && requestedFormat === undefined && !format
   if (!format && !needsSelection) {
-    return convertedRuleSetError('Invalid subscription format or mode', 400, 'subscription_format_invalid')
+    return plainTextError('Invalid subscription format or mode', 400, 'subscription_format_invalid')
   }
 
-  // Look up export config by token
   const config = await getEnabledExportConfigByToken(c.env.DB, token)
-
-  if (!config) {
-    return new Response('# Subscription not found or disabled\n', {
-      status: 404,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'X-UniConf-Error-Code': 'subscription_unavailable',
-      },
-    })
-  }
+  if (!config) return plainTextError('Subscription not found or disabled', 404, 'subscription_unavailable')
   const workspaceId = config.workspaceId ?? DEFAULT_WORKSPACE_ID
+
   if (!format) {
     if (!c.req.header('Accept')?.includes('text/html')) {
-      return convertedRuleSetError(
+      return plainTextError(
         'Cannot identify client. Specify ?format=mihomo (or another client), or ?mode=nodes for a node subscription.',
         400,
         'subscription_client_unknown',
@@ -179,122 +151,57 @@ subscriptionRouter.get('/sub/:token/:filename?', async (c) => {
       <ul>${formats.map(value => html`<li><a href="?${isFullConfigExportFormat(value) ? '' : 'mode=nodes&'}format=${value}">${getExportSubscriptionFilename(value)}</a></li>`)}</ul>
       <p>订阅链接包含访问令牌，请勿分享给他人。</p></body></html>`)
   }
+
   const filename = getExportSubscriptionFilename(format)
   if (config.id !== defaultExportConfigId(workspaceId) && config.format !== format) {
-    return new Response('# Subscription format does not match this export profile\n', {
-      status: 404,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'X-UniConf-Error-Code': 'subscription_format_mismatch',
-      },
-    })
+    return plainTextError('Subscription format does not match this export profile', 404, 'subscription_format_mismatch')
   }
 
-  const exportData = await buildExportData(c.env.DB, config, format, workspaceId)
-  const settings = await getAppSettings(c.env.DB, workspaceId)
-  const blockingWarning = findBlockingExportWarning(exportData, format)
-  if (blockingWarning) {
-    return new Response(`# ${blockingWarning.message}\n`, {
-      status: 409,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'X-UniConf-Error-Code': 'export_not_ready',
-        ...subscriptionUserInfoHeaders(exportData.sources),
-      },
-    })
-  }
-  const conversionPreflight = await preflightRuleSetConversions(exportData, format, {
+  const delivery = await prepareExportDelivery({
+    db: c.env.DB,
     kv: c.env.KV,
-    policy: resolveExportRuleSetConversionPolicy(config, settings.ruleSetConversionPolicy),
+    requestUrl: c.req.url,
+    config,
+    format,
+    workspaceId,
   })
-  if (conversionPreflight.blockingWarning) {
-    return new Response(`# ${conversionPreflight.blockingWarning.message}\n`, {
-      status: 409,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'X-UniConf-Error-Code': 'conversion_incomplete',
-        ...subscriptionUserInfoHeaders(exportData.sources),
-      },
-    })
-  }
-  const rendered = renderExportData(exportData, format,
-    await buildExportRenderOptions(c.req.url, config.token, format, settings, c.env.KV),
-  )
-  if (!rendered) {
-    return new Response(`# Unknown format: ${filename}\n`, {
-      status: 400,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'X-UniConf-Error-Code': 'subscription_format_invalid',
-      },
-    })
-  }
-  const artifactValidation = validateRenderedExport(format, rendered.content)
-  if (!artifactValidation.valid) {
-    return new Response('# Generated subscription failed structural validation\n', {
-      status: 500,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'X-UniConf-Error-Code': 'artifact_invalid',
-        ...subscriptionUserInfoHeaders(exportData.sources),
-      },
-    })
+  if (!delivery.ok) {
+    if (delivery.code === 'export_format_invalid') {
+      return plainTextError(`Unknown format: ${filename}`, 400, 'subscription_format_invalid')
+    }
+    const message = delivery.code === 'artifact_invalid'
+      ? 'Generated subscription failed structural validation'
+      : delivery.message
+    return plainTextError(message, delivery.status, delivery.code, subscriptionUserInfoHeaders(delivery.sources))
   }
 
-  const etag = await buildContentEtag(rendered.content)
-  const responseHeaders = {
-    'Content-Type': rendered.contentType,
-    'Content-Disposition': `attachment; filename="${filename}"`,
-    'Cache-Control': 'no-cache, no-store, must-revalidate',
-    ETag: etag,
-    ...subscriptionUserInfoHeaders(exportData.sources),
-    'X-UniConf-Capability-Profile': serializeExportCapabilityProfile(format),
-  }
-  if (requestMatchesEtag(c.req.raw, etag)) {
-    return new Response(null, { status: 304, headers: responseHeaders })
-  }
-  return new Response(rendered.content, { headers: responseHeaders })
+  return buildExportDeliveryResponse(
+    c.req.raw,
+    format,
+    delivery,
+    NO_STORE_CACHE,
+    subscriptionUserInfoHeaders(delivery.exportData.sources),
+  )
 })
 
 export function buildSubscriptionUserInfoHeader(sources: ProxySource[]): string | undefined {
-  const summary = sources.reduce(
-    (acc, source) => ({
-      upload: acc.upload + (source.uploadBytes ?? 0),
-      download: acc.download + (source.downloadBytes ?? 0),
-      total: acc.total + (source.totalBytes ?? 0),
-      expire:
-        source.expireTime === undefined
-          ? acc.expire
-          : acc.expire === undefined
-            ? source.expireTime
-            : Math.min(acc.expire, source.expireTime),
-      hasUpload: acc.hasUpload || source.uploadBytes !== undefined,
-      hasDownload: acc.hasDownload || source.downloadBytes !== undefined,
-      hasTotal: acc.hasTotal || source.totalBytes !== undefined,
-      hasExpire: acc.hasExpire || source.expireTime !== undefined,
-    }),
-    {
-      upload: 0,
-      download: 0,
-      total: 0,
-      expire: undefined as number | undefined,
-      hasUpload: false,
-      hasDownload: false,
-      hasTotal: false,
-      hasExpire: false,
-    },
-  )
-
-  const fields: string[] = []
-  if (summary.hasUpload) fields.push(`upload=${summary.upload}`)
-  if (summary.hasDownload) fields.push(`download=${summary.download}`)
-  if (summary.hasTotal) fields.push(`total=${summary.total}`)
-  if (summary.hasExpire && summary.expire !== undefined) fields.push(`expire=${summary.expire}`)
+  let upload = 0, download = 0, total = 0
+  let expire: number | undefined
+  let hasUpload = false, hasDownload = false, hasTotal = false
+  for (const source of sources) {
+    if (source.uploadBytes !== undefined) { upload += source.uploadBytes; hasUpload = true }
+    if (source.downloadBytes !== undefined) { download += source.downloadBytes; hasDownload = true }
+    if (source.totalBytes !== undefined) { total += source.totalBytes; hasTotal = true }
+    if (source.expireTime !== undefined) {
+      expire = expire === undefined ? source.expireTime : Math.min(expire, source.expireTime)
+    }
+  }
+  const fields = [
+    ...(hasUpload ? [`upload=${upload}`] : []),
+    ...(hasDownload ? [`download=${download}`] : []),
+    ...(hasTotal ? [`total=${total}`] : []),
+    ...(expire !== undefined ? [`expire=${expire}`] : []),
+  ]
   return fields.length > 0 ? fields.join('; ') : undefined
 }
 
@@ -303,28 +210,42 @@ function subscriptionUserInfoHeaders(sources: ProxySource[]): Record<string, str
   return value ? { 'Subscription-Userinfo': value } : {}
 }
 
-function convertedRuleSetError(message: string, status: 400 | 404 | 409 | 413 | 422 | 502, code: string): Response {
+function plainTextError(
+  message: string,
+  status: 400 | 404 | 409 | 413 | 422 | 500 | 502,
+  code: string,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return new Response(`# ${message}\n`, {
     status,
     headers: {
       'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Cache-Control': NO_STORE_CACHE,
       'X-UniConf-Error-Code': code,
+      ...extraHeaders,
     },
   })
 }
 
+function serializeSkippedRuleTypes(counts: Record<string, number>): string {
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 10)
+    .map(([type, count]) => `${type}=${count}`)
+    .join(',')
+}
+
+const CLIENT_UA_PATTERNS: readonly [RegExp, ExportFormat][] = [
+  [/\bstash\b/i, 'stash'],
+  [/\begern\b/i, 'egern'],
+  [/\bshadowrocket\b/i, 'shadowrocket'],
+  [/\bquantumult(?:[\s_-]|%20)*x\b/i, 'quantumultx'],
+  [/\bsurge\b/i, 'surge'],
+  [/\bloon\b/i, 'loon'],
+  [/\bsing[- ]?box\b/i, 'singbox'],
+  [/\b(?:mihomo|clash(?:[ ._-]?meta)?)\b/i, 'mihomo'],
+]
+
 function detectSubscriptionFormat(userAgent: string): ExportFormat | null {
-  // Specific clients can also mention their underlying Clash core.
-  const clients: [RegExp, ExportFormat][] = [
-    [/\bstash\b/i, 'stash'],
-    [/\begern\b/i, 'egern'],
-    [/\bshadowrocket\b/i, 'shadowrocket'],
-    [/\bquantumult(?:[\s_-]|%20)*x\b/i, 'quantumultx'],
-    [/\bsurge\b/i, 'surge'],
-    [/\bloon\b/i, 'loon'],
-    [/\bsing[- ]?box\b/i, 'singbox'],
-    [/\b(?:mihomo|clash(?:[ ._-]?meta)?)\b/i, 'mihomo'],
-  ]
-  return clients.find(([pattern]) => pattern.test(userAgent))?.[1] ?? null
+  return CLIENT_UA_PATTERNS.find(([pattern]) => pattern.test(userAgent))?.[1] ?? null
 }

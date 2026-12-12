@@ -3,11 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { Workspace } from '@uni-conf/types'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api'
-import {
-  DEFAULT_WORKSPACE_ID,
-  getActiveWorkspaceId,
-  setActiveWorkspaceId,
-} from '@/lib/workspace'
+import { DEFAULT_WORKSPACE_ID, getActiveWorkspaceId, setActiveWorkspaceId } from '@/lib/workspace'
 import { Button } from '@/components/ui/Button/Button'
 import { Input } from '@/components/ui/Input/Input'
 import { Modal } from '@/components/ui/Modal/Modal'
@@ -28,8 +24,8 @@ export function WorkspaceSwitcher() {
   const load = useCallback(async () => {
     const items = await api.workspaces.list()
     setWorkspaces(items)
-    setEditingNames(Object.fromEntries(items.map((item) => [item.id, item.name])))
-    if (activeId !== DEFAULT_WORKSPACE_ID && !items.some((item) => item.id === activeId)) {
+    setEditingNames(Object.fromEntries(items.map(item => [item.id, item.name])))
+    if (activeId !== DEFAULT_WORKSPACE_ID && !items.some(item => item.id === activeId)) {
       setActiveWorkspaceId(DEFAULT_WORKSPACE_ID)
       window.location.reload()
     }
@@ -47,34 +43,36 @@ export function WorkspaceSwitcher() {
     window.location.reload()
   }
 
-  const createWorkspace = async () => {
-    const name = newName.trim()
-    if (!name) return
+  const runAction = async (fallbackKey: string, task: () => Promise<boolean | void>) => {
     setBusy(true)
     setError(undefined)
     try {
+      const reloads = await task()
+      if (reloads) return
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t(fallbackKey))
+    }
+    setBusy(false)
+  }
+
+  const createWorkspace = () => {
+    const name = newName.trim()
+    if (!name) return
+    void runAction('workspaces.create_failed', async () => {
       const created = await api.workspaces.create(name)
       setActiveWorkspaceId(created.id)
       window.location.reload()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('workspaces.create_failed'))
-      setBusy(false)
-    }
+      return true
+    })
   }
 
-  const renameWorkspace = async (workspace: Workspace) => {
+  const renameWorkspace = (workspace: Workspace) => {
     const name = editingNames[workspace.id]?.trim()
     if (!name || name === workspace.name) return
-    setBusy(true)
-    setError(undefined)
-    try {
+    void runAction('workspaces.rename_failed', async () => {
       await api.workspaces.update(workspace.id, name)
       await load()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('workspaces.rename_failed'))
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
   const deleteWorkspace = async (workspace: Workspace) => {
@@ -85,21 +83,15 @@ export function WorkspaceSwitcher() {
       danger: true,
     })
     if (!accepted) return
-    setBusy(true)
-    setError(undefined)
-    try {
+    await runAction('workspaces.delete_failed', async () => {
       await api.workspaces.remove(workspace.id)
       if (workspace.id === activeId) {
         setActiveWorkspaceId(DEFAULT_WORKSPACE_ID)
         window.location.reload()
-        return
+        return true
       }
       await load()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('workspaces.delete_failed'))
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
   return (
@@ -111,9 +103,9 @@ export function WorkspaceSwitcher() {
             className={styles.select}
             aria-label={t('workspaces.current')}
             value={activeId}
-            onChange={(event) => switchWorkspace(event.target.value)}
+            onChange={event => switchWorkspace(event.target.value)}
           >
-            {workspaces.map((workspace) => (
+            {workspaces.map(workspace => (
               <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
             ))}
           </select>
@@ -138,31 +130,28 @@ export function WorkspaceSwitcher() {
         <div className={styles.createRow}>
           <Input
             value={newName}
-            onChange={(event) => setNewName(event.target.value)}
+            onChange={event => setNewName(event.target.value)}
             placeholder={t('workspaces.name_placeholder')}
             maxLength={60}
           />
-          <Button onClick={() => void createWorkspace()} loading={busy} disabled={!newName.trim()}>
+          <Button onClick={createWorkspace} loading={busy} disabled={!newName.trim()}>
             {t('common.add')}
           </Button>
         </div>
 
         <div className={styles.list}>
-          {workspaces.map((workspace) => (
+          {workspaces.map(workspace => (
             <div className={styles.row} key={workspace.id}>
               <Input
                 value={editingNames[workspace.id] ?? workspace.name}
-                onChange={(event) => setEditingNames((current) => ({
-                  ...current,
-                  [workspace.id]: event.target.value,
-                }))}
+                onChange={event => setEditingNames(current => ({ ...current, [workspace.id]: event.target.value }))}
                 maxLength={60}
               />
               <Button
                 variant="secondary"
                 size="sm"
                 disabled={busy || editingNames[workspace.id]?.trim() === workspace.name}
-                onClick={() => void renameWorkspace(workspace)}
+                onClick={() => renameWorkspace(workspace)}
               >
                 {t('common.save')}
               </Button>

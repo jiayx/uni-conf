@@ -14,20 +14,20 @@ export const EXPORT_FORMAT_NAMES: Record<ExportFormat, string> = {
   nodes_raw: 'Node Subscription (Raw)',
 }
 
-const EXPORT_FORMAT_LABELS: Record<ExportFormat, string> = {
-  mihomo: 'Mihomo / Clash.Meta YAML',
-  singbox: 'sing-box JSON',
-  loon: 'Loon CONF',
-  surge: 'Surge CONF',
-  shadowrocket: 'Shadowrocket CONF',
-  quantumultx: 'Quantumult X CONF',
-  stash: 'Stash YAML',
-  egern: 'Egern YAML',
-  nodes_base64: 'Node Subscription (Base64)',
-  nodes_raw: 'Node Subscription (Raw)',
+const EXPORT_FORMAT_SUFFIXES: Partial<Record<ExportFormat, string>> = {
+  mihomo: 'YAML',
+  singbox: 'JSON',
+  loon: 'CONF',
+  surge: 'CONF',
+  shadowrocket: 'CONF',
+  quantumultx: 'CONF',
+  stash: 'YAML',
+  egern: 'YAML',
 }
 
 export const EXPORT_FORMAT_OPTIONS = EXPORT_SUBSCRIPTION_FORMATS.map(value => ({
   value,
-  label: EXPORT_FORMAT_LABELS[value],
+  label: EXPORT_FORMAT_SUFFIXES[value]
+    ? `${EXPORT_FORMAT_NAMES[value]} ${EXPORT_FORMAT_SUFFIXES[value]}`
+    : EXPORT_FORMAT_NAMES[value],
 }))

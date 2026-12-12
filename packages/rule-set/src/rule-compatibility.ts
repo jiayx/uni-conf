@@ -1,12 +1,4 @@
-export type ConvertibleRuleSetTarget =
-  | 'mihomo'
-  | 'singbox'
-  | 'surge'
-  | 'loon'
-  | 'shadowrocket'
-  | 'quantumultx'
-  | 'egern'
-
+export type ConvertibleRuleSetTarget = 'mihomo' | 'singbox' | 'surge' | 'loon' | 'shadowrocket' | 'quantumultx' | 'egern'
 export type RuleSetRuleTarget = ConvertibleRuleSetTarget | 'stash'
 
 export interface RuleSetRuleResolution {
@@ -16,59 +8,32 @@ export interface RuleSetRuleResolution {
   reason?: 'protocol-to-network' | 'network-to-protocol' | 'unsupported-rule-value'
 }
 
-export function resolveRuleSetRuleForTarget(
-  type: string,
-  payload: string,
-  target: RuleSetRuleTarget
-): RuleSetRuleResolution {
+const TCP_UDP = new Set(['tcp', 'udp'])
+const PROTOCOL_VALUES: Partial<Record<RuleSetRuleTarget, { values: Set<string>; upper?: boolean }>> = {
+  singbox: { values: new Set(['http', 'tls', 'quic', 'stun', 'dns', 'bittorrent', 'dtls', 'ssh', 'rdp', 'ntp']) },
+  surge: { values: new Set(['http', 'https', 'tcp', 'udp', 'doh', 'doh3', 'doq', 'quic', 'stun']), upper: true },
+  loon: { values: TCP_UDP, upper: true },
+  egern: { values: new Set(['tcp', 'udp', 'http', 'https', 'quic', 'stun']) },
+}
+
+export function resolveRuleSetRuleForTarget(type: string, payload: string, target: RuleSetRuleTarget): RuleSetRuleResolution {
   const value = payload.trim().toLowerCase()
   if (type === 'NETWORK') {
-    if (target === 'singbox' && ['tcp', 'udp', 'icmp'].includes(value)) {
-      return { level: 'full', type, payload: value }
+    if (target === 'singbox' && (TCP_UDP.has(value) || value === 'icmp')) return { level: 'full', type, payload: value }
+    if (TCP_UDP.has(value)) {
+      if (target === 'mihomo' || target === 'stash') return { level: 'full', type, payload: value }
+      if (target === 'surge' || target === 'loon') {
+        return { level: 'convert', type: 'PROTOCOL', payload: value.toUpperCase(), reason: 'network-to-protocol' }
+      }
+      if (target === 'egern') return { level: 'convert', type: 'PROTOCOL', payload: value, reason: 'network-to-protocol' }
     }
-    if (['mihomo', 'stash'].includes(target) && ['tcp', 'udp'].includes(value)) {
-      return { level: 'full', type, payload: value }
-    }
-    if (target === 'surge' && ['tcp', 'udp'].includes(value)) {
-      return { level: 'convert', type: 'PROTOCOL', payload: value.toUpperCase(), reason: 'network-to-protocol' }
-    }
-    if (target === 'loon' && ['tcp', 'udp'].includes(value)) {
-      return { level: 'convert', type: 'PROTOCOL', payload: value.toUpperCase(), reason: 'network-to-protocol' }
-    }
-    if (target === 'egern' && ['tcp', 'udp'].includes(value)) {
-      return { level: 'convert', type: 'PROTOCOL', payload: value, reason: 'network-to-protocol' }
-    }
-    return { level: 'unsupported', type, payload, reason: 'unsupported-rule-value' }
-  }
-
-  if (type === 'PROTOCOL') {
-    if (['mihomo', 'stash'].includes(target) && ['tcp', 'udp'].includes(value)) {
+  } else if (type === 'PROTOCOL') {
+    if ((target === 'mihomo' || target === 'stash' || target === 'singbox') && TCP_UDP.has(value)) {
       return { level: 'convert', type: 'NETWORK', payload: value, reason: 'protocol-to-network' }
     }
-    if (target === 'singbox') {
-      if (['tcp', 'udp'].includes(value)) {
-        return { level: 'convert', type: 'NETWORK', payload: value, reason: 'protocol-to-network' }
-      }
-      const protocols = ['http', 'tls', 'quic', 'stun', 'dns', 'bittorrent', 'dtls', 'ssh', 'rdp', 'ntp']
-      return protocols.includes(value)
-        ? { level: 'full', type, payload: value }
-        : { level: 'unsupported', type, payload, reason: 'unsupported-rule-value' }
-    }
-    if (target === 'surge') {
-      const protocols = ['http', 'https', 'tcp', 'udp', 'doh', 'doh3', 'doq', 'quic', 'stun']
-      return protocols.includes(value)
-        ? { level: 'full', type, payload: value.toUpperCase() }
-        : { level: 'unsupported', type, payload, reason: 'unsupported-rule-value' }
-    }
-    if (target === 'loon') {
-      return ['tcp', 'udp'].includes(value)
-        ? { level: 'full', type, payload: value.toUpperCase() }
-        : { level: 'unsupported', type, payload, reason: 'unsupported-rule-value' }
-    }
-    if (target === 'egern') {
-      return ['tcp', 'udp', 'http', 'https', 'quic', 'stun'].includes(value)
-        ? { level: 'full', type, payload: value }
-        : { level: 'unsupported', type, payload, reason: 'unsupported-rule-value' }
+    const spec = PROTOCOL_VALUES[target]
+    if (spec?.values.has(value)) {
+      return { level: 'full', type, payload: spec.upper ? value.toUpperCase() : value }
     }
   }
   return { level: 'unsupported', type, payload, reason: 'unsupported-rule-value' }

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ProxyNode } from '@uni-conf/types'
-import { api } from '@/lib/api'
-import type { NodeCreateInput, NodeListParams } from '@/lib/api'
+import { api, type NodeCreateInput, type NodeListParams } from '@/lib/api'
+import { applyBatchEnabled, removeById, replaceById, runFetch } from './crud'
 
 interface NodesState {
   nodes: ProxyNode[]
@@ -18,37 +18,21 @@ export const useNodesStore = create<NodesState>((set) => ({
   nodes: [],
   loading: false,
   error: null,
-
-  fetchNodes: async (params) => {
-    set({ loading: true, error: null })
-    try {
-      const nodes = await api.nodes.listAll(params)
-      set({ nodes, loading: false })
-    } catch (e) {
-      set({ error: e, loading: false })
-    }
-  },
-
+  fetchNodes: (params) => runFetch(set, 'nodes', () => api.nodes.listAll(params)),
   addNode: async (data) => {
     const node = await api.nodes.create(data)
     set(s => ({ nodes: [...s.nodes, node] }))
   },
-
   updateNode: async (id, data) => {
     const updated = await api.nodes.update(id, data)
-    set(s => ({ nodes: s.nodes.map(n => (n.id === id ? updated : n)) }))
+    set(s => ({ nodes: replaceById(s.nodes, id, updated) }))
   },
-
   setNodesEnabled: async (ids, enabled) => {
     const result = await api.nodes.setEnabled(ids, enabled)
-    const updatedIds = new Set(result.ids)
-    set(s => ({
-      nodes: s.nodes.map(node => updatedIds.has(node.id) ? { ...node, enabled: result.enabled } : node),
-    }))
+    set(s => ({ nodes: applyBatchEnabled(s.nodes, result) }))
   },
-
   deleteNode: async (id) => {
     await api.nodes.remove(id)
-    set(s => ({ nodes: s.nodes.filter(n => n.id !== id) }))
+    set(s => ({ nodes: removeById(s.nodes, id) }))
   },
 }))

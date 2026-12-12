@@ -1,19 +1,39 @@
-import { ALL_ROUTING_POLICY_SCENARIO_IDS, AUTO_NODE_GROUP_TYPE_ORDER, DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES, DEFAULT_ROUTING_POLICY_SCENARIOS, isAutoNodeGroupType, normalizeDnsRealIpDomainList } from '@uni-conf/shared';
-import type { AppSettings, AutoNodeGroupType, ExportNodeNamingMode, Language, RoutingPolicyScenarioId, RuleSetConversionPolicy, ThemePreference, UnmatchedTrafficPolicy } from '@uni-conf/types';
-import { DEFAULT_WORKSPACE_ID } from './workspaces';
+import {
+  ALL_ROUTING_POLICY_SCENARIO_IDS,
+  AUTO_NODE_GROUP_TYPE_ORDER,
+  DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
+  DEFAULT_ROUTING_POLICY_SCENARIOS,
+  isAutoNodeGroupType,
+  isPlainRecord,
+  normalizeDnsRealIpDomainList,
+} from '@uni-conf/shared'
+import type {
+  AppSettings,
+  AutoNodeGroupType,
+  ExportNodeNamingMode,
+  Language,
+  RoutingPolicyScenarioId,
+  RuleSetConversionPolicy,
+  ThemePreference,
+  UnmatchedTrafficPolicy,
+} from '@uni-conf/types'
+import { DEFAULT_WORKSPACE_ID } from './workspaces'
 
-const LANGUAGES = new Set<Language>(['zh', 'en']);
-const THEMES = new Set<ThemePreference>(['system', 'light', 'dark']);
-const UNMATCHED_TRAFFIC_POLICIES = new Set<UnmatchedTrafficPolicy>(['proxy', 'direct']);
-const ROUTING_POLICY_SCENARIO_IDS = new Set<RoutingPolicyScenarioId>(ALL_ROUTING_POLICY_SCENARIO_IDS);
-const EXPORT_NODE_NAMING_MODES = new Set<ExportNodeNamingMode>([
-  'original',
-  'region_sequence',
-  'source_region_sequence',
-  'smart',
-]);
-const RULE_SET_CONVERSION_POLICIES = new Set<RuleSetConversionPolicy>(['compatible', 'strict']);
-const DEFAULT_AUTO_NODE_GROUP_TYPES: AutoNodeGroupType[] = ['url-test'];
+export const SETTINGS_ENUMS = {
+  language: new Set<Language>(['zh', 'en']),
+  theme: new Set<ThemePreference>(['system', 'light', 'dark']),
+  unmatchedTrafficPolicy: new Set<UnmatchedTrafficPolicy>(['proxy', 'direct']),
+  routingPolicyScenarios: new Set<RoutingPolicyScenarioId>(ALL_ROUTING_POLICY_SCENARIO_IDS),
+  exportNodeNamingMode: new Set<ExportNodeNamingMode>([
+    'original',
+    'region_sequence',
+    'source_region_sequence',
+    'smart',
+  ]),
+  ruleSetConversionPolicy: new Set<RuleSetConversionPolicy>(['compatible', 'strict']),
+} as const
+
+const DEFAULT_AUTO_NODE_GROUP_TYPES: AutoNodeGroupType[] = ['url-test']
 
 export async function getAppSettings(
   db: D1Database,
@@ -21,11 +41,9 @@ export async function getAppSettings(
 ): Promise<AppSettings> {
   const row = await db.prepare('SELECT * FROM app_settings WHERE id = ?')
     .bind(workspaceId)
-    .first<Record<string, unknown>>();
+    .first<Record<string, unknown>>()
 
-  if (!row) {
-    throw new Error('Application settings are not initialized');
-  }
+  if (!row) throw new Error('Application settings are not initialized')
 
   return {
     language: normalizeLanguage(row.language),
@@ -46,143 +64,91 @@ export async function getAppSettings(
     autoNodeGroupTypes: normalizeAutoNodeGroupTypes(row.auto_node_group_types),
     autoNodeGroupKeys: normalizeOptionalStringList(row.auto_node_group_keys),
     autoNodeGroupIncludeFlag: normalizeBooleanDefault(row.auto_node_group_include_flag, true),
-  };
+  }
 }
 
-export function normalizeLanguage(value: unknown): Language {
-  return typeof value === 'string' && LANGUAGES.has(value as Language) ? value as Language : 'zh';
+function normalizeEnum<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+  return typeof value === 'string' && allowed.has(value as T) ? (value as T) : fallback
 }
 
-export function normalizeTheme(value: unknown): ThemePreference {
-  return typeof value === 'string' && THEMES.has(value as ThemePreference) ? value as ThemePreference : 'system';
-}
-
-export function normalizeUnmatchedTrafficPolicy(value: unknown): UnmatchedTrafficPolicy {
-  return typeof value === 'string' && UNMATCHED_TRAFFIC_POLICIES.has(value as UnmatchedTrafficPolicy)
-    ? value as UnmatchedTrafficPolicy
-    : 'proxy';
-}
+export const normalizeLanguage = (value: unknown): Language => normalizeEnum(value, SETTINGS_ENUMS.language, 'zh')
+export const normalizeTheme = (value: unknown): ThemePreference => normalizeEnum(value, SETTINGS_ENUMS.theme, 'system')
+export const normalizeUnmatchedTrafficPolicy = (value: unknown): UnmatchedTrafficPolicy =>
+  normalizeEnum(value, SETTINGS_ENUMS.unmatchedTrafficPolicy, 'proxy')
+export const normalizeExportNodeNamingMode = (value: unknown): ExportNodeNamingMode =>
+  normalizeEnum(value, SETTINGS_ENUMS.exportNodeNamingMode, 'smart')
+export const normalizeRuleSetConversionPolicy = (value: unknown): RuleSetConversionPolicy =>
+  normalizeEnum(value, SETTINGS_ENUMS.ruleSetConversionPolicy, 'compatible')
 
 export function normalizeRoutingPolicyScenarios(value: unknown): RoutingPolicyScenarioId[] {
-  const rawItems = Array.isArray(value)
-    ? value
-    : typeof value === 'string'
-      ? parseJsonArrayOrUndefined(value)
-      : undefined;
-  if (!rawItems) return [...DEFAULT_ROUTING_POLICY_SCENARIOS];
+  const rawItems = parseArrayValue(value)
+  if (!rawItems) return [...DEFAULT_ROUTING_POLICY_SCENARIOS]
   const selected = new Set(
     rawItems.filter((item): item is RoutingPolicyScenarioId =>
-      typeof item === 'string' && ROUTING_POLICY_SCENARIO_IDS.has(item as RoutingPolicyScenarioId)),
-  );
-  return ALL_ROUTING_POLICY_SCENARIO_IDS.filter((id) => selected.has(id));
-}
-
-export function normalizeExportNodeNamingMode(value: unknown): ExportNodeNamingMode {
-  return typeof value === 'string' && EXPORT_NODE_NAMING_MODES.has(value as ExportNodeNamingMode)
-    ? value as ExportNodeNamingMode
-    : 'smart';
-}
-
-export function normalizeRuleSetConversionPolicy(value: unknown): RuleSetConversionPolicy {
-  return typeof value === 'string' && RULE_SET_CONVERSION_POLICIES.has(value as RuleSetConversionPolicy)
-    ? value as RuleSetConversionPolicy
-    : 'compatible';
+      typeof item === 'string' && SETTINGS_ENUMS.routingPolicyScenarios.has(item as RoutingPolicyScenarioId)),
+  )
+  return ALL_ROUTING_POLICY_SCENARIO_IDS.filter(id => selected.has(id))
 }
 
 export function normalizeDnsRealIpDomains(value: unknown): string[] {
-  const rawItems = Array.isArray(value)
-    ? value
-    : typeof value === 'string'
-      ? parseJsonArray(value)
-      : [];
-  return normalizeDnsRealIpDomainList(rawItems) ?? [];
+  return normalizeDnsRealIpDomainList(parseArrayValue(value) ?? []) ?? []
 }
 
 export function normalizeBooleanDefault(value: unknown, defaultValue: boolean): boolean {
-  if (value === null || value === undefined) return defaultValue;
-  if (typeof value === 'number') return value !== 0;
-  if (typeof value === 'boolean') return value;
+  if (value === null || value === undefined) return defaultValue
+  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'boolean') return value
   if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
-    if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+    const normalized = value.trim().toLowerCase()
+    if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+    if (['0', 'false', 'no', 'off'].includes(normalized)) return false
   }
-  return defaultValue;
+  return defaultValue
 }
 
 export function normalizePositiveInteger(value: unknown, defaultValue: number): number {
-  const numberValue = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(numberValue) && numberValue > 0 ? Math.floor(numberValue) : defaultValue;
+  const n = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : defaultValue
 }
 
 export function normalizeAutoNodeGroupTypes(value: unknown): AutoNodeGroupType[] {
-  if (value === null || value === undefined) return DEFAULT_AUTO_NODE_GROUP_TYPES;
-  const rawItems = Array.isArray(value)
-    ? value
-    : typeof value === 'string'
-      ? parseJsonArrayOrUndefined(value)
-      : undefined;
-  if (!rawItems) return DEFAULT_AUTO_NODE_GROUP_TYPES;
-  if (rawItems.length === 0) return [];
-  const types = rawItems
-    .map((item) => typeof item === 'string' ? item : '')
-    .filter(isAutoNodeGroupType);
-  const uniqueTypes = [...new Set(types)];
+  if (value === null || value === undefined) return DEFAULT_AUTO_NODE_GROUP_TYPES
+  const rawItems = parseArrayValue(value)
+  if (!rawItems) return DEFAULT_AUTO_NODE_GROUP_TYPES
+  if (rawItems.length === 0) return []
+  const uniqueTypes = [...new Set(rawItems.map(item => (typeof item === 'string' ? item : '')).filter(isAutoNodeGroupType))]
   return uniqueTypes.length > 0
-    ? AUTO_NODE_GROUP_TYPE_ORDER.filter((type) => uniqueTypes.includes(type))
-    : DEFAULT_AUTO_NODE_GROUP_TYPES;
+    ? AUTO_NODE_GROUP_TYPE_ORDER.filter(type => uniqueTypes.includes(type))
+    : DEFAULT_AUTO_NODE_GROUP_TYPES
 }
 
 export function normalizeOptionalStringList(value: unknown): string[] | undefined {
-  if (value === null || value === undefined) return undefined;
-  const rawItems = Array.isArray(value)
-    ? value
-    : typeof value === 'string'
-      ? parseJsonArray(value)
-      : [];
-  return rawItems
-    .map((item) => typeof item === 'string' ? item.trim() : '')
-    .filter(Boolean);
+  if (value === null || value === undefined) return undefined
+  return (parseArrayValue(value) ?? [])
+    .map(item => (typeof item === 'string' ? item.trim() : ''))
+    .filter(Boolean)
 }
 
 function normalizeOptionalStringMap(value: unknown): Record<string, string> | undefined {
-  if (value === null || value === undefined) return undefined;
-  const parsed = typeof value === 'string' ? parseJsonObject(value) : value;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  if (value === null || value === undefined) return undefined
+  let parsed: unknown = value
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value) } catch { return undefined }
+  }
+  if (!isPlainRecord(parsed)) return undefined
   const entries = Object.entries(parsed)
-    .map(([key, item]) => [
-      key.trim(),
-      typeof item === 'string' ? item.trim() : '',
-    ])
-    .filter(([key, item]) => key && item);
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+    .map(([key, item]) => [key.trim(), typeof item === 'string' ? item.trim() : ''] as const)
+    .filter(([key, item]) => key && item)
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
-function parseJsonArray(value: string): unknown[] {
+function parseArrayValue(value: unknown): unknown[] | undefined {
+  if (Array.isArray(value)) return value
+  if (typeof value !== 'string') return undefined
   try {
-    const parsed = JSON.parse(value) as unknown;
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed : undefined
   } catch {
-    return [];
-  }
-}
-
-function parseJsonArrayOrUndefined(value: string): unknown[] | undefined {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function parseJsonObject(value: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : undefined;
-  } catch {
-    return undefined;
+    return undefined
   }
 }

@@ -12,18 +12,19 @@ import {
 } from '@uni-conf/rule-set'
 import {
   getRuleSetConversionTargetFormat,
+  isPlainRecord,
   isRuleSetFormatCompatible,
   resolveRemoteRuleSetForExport,
 } from '@uni-conf/shared'
 import type { ExportData } from '../export-data'
 import { mapWithConcurrency } from './async-pool'
-import { buildPrivateCacheKey } from './private-cache-key'
-import { safeRemoteFetch } from './safe-remote-fetch'
+import { buildPrivateCacheKey } from './crypto-utils'
+import { readResponseBytesLimited, ResponseTooLargeError, safeRemoteFetch } from './safe-remote-fetch'
 
 export class RuleSetConversionError extends Error {
   constructor(
     public readonly code: 'download_failed' | 'too_large' | 'invalid_content',
-    message: string
+    message: string,
   ) {
     super(message)
     this.name = 'RuleSetConversionError'
@@ -38,7 +39,7 @@ type RuleSetFetchOptions = { fetcher?: typeof fetch; timeoutMs?: number }
 
 export function resolveRuleSetConversionSource(
   ruleSet: RemoteRuleSet,
-  exportFormat: ExportFormat
+  exportFormat: ExportFormat,
 ): { source: RemoteRuleSet; target: ConvertibleRuleSetTarget } | null {
   const resolved = resolveRemoteRuleSetForExport(ruleSet, exportFormat)
   if (!resolved || isRuleSetFormatCompatible(exportFormat, resolved.format)) return null
@@ -53,18 +54,17 @@ export function resolveRuleSetConversionSource(
 export async function getConvertedRemoteRuleSet(
   source: RemoteRuleSet,
   target: ConvertibleRuleSetTarget,
-  options: RuleSetFetchOptions & { kv?: KVNamespace; bypassCache?: boolean } = {}
+  options: RuleSetFetchOptions & { kv?: KVNamespace; bypassCache?: boolean } = {},
 ): Promise<RuleSetConversionResult> {
   const cacheKey = await buildPrivateCacheKey(
     'converted-rule-set',
     11,
-    `${source.url}|${source.format}|${source.behavior}|${target}`
+    `${source.url}|${source.format}|${source.behavior}|${target}`,
   )
   const cached = options.bypassCache ? null : await options.kv?.get(cacheKey)
   if (cached) {
     const parsed = parseCachedConversionResult(cached)
     if (parsed) return parsed
-    // Ignore corrupt or stale cache entries and rebuild them.
   }
 
   const content = await fetchRemoteRuleSetContent(source, options)
@@ -90,15 +90,13 @@ async function fetchRemoteRuleSetContent(
   if (!response.ok) {
     throw new RuleSetConversionError('download_failed', `Upstream rule set returned HTTP ${response.status}`)
   }
-  const declaredLength = Number(response.headers.get('content-length') ?? 0)
-  if (declaredLength > MAX_CONVERTIBLE_RULE_SET_BYTES) {
-    throw new RuleSetConversionError('too_large', 'Rule set is too large to convert')
-  }
 
   try {
-    return await readResponseBytesLimited(response, MAX_CONVERTIBLE_RULE_SET_BYTES)
+    return await readResponseBytesLimited(response, MAX_CONVERTIBLE_RULE_SET_BYTES, 'Rule set is too large to convert')
   } catch (error) {
-    if (error instanceof RuleSetConversionError) throw error
+    if (error instanceof ResponseTooLargeError) {
+      throw new RuleSetConversionError('too_large', error.message)
+    }
     throw new RuleSetConversionError('invalid_content', 'Rule set is not valid UTF-8 text')
   }
 }
@@ -118,7 +116,7 @@ function convertRemoteRuleSetContent(
 export async function preflightRuleSetConversions(
   data: ExportData,
   format: ExportFormat,
-  options: { fetcher?: typeof fetch; kv?: KVNamespace; timeoutMs?: number; policy?: RuleSetConversionPolicy; concurrency?: number } = {}
+  options: { fetcher?: typeof fetch; kv?: KVNamespace; timeoutMs?: number; policy?: RuleSetConversionPolicy; concurrency?: number } = {},
 ): Promise<{
   warnings: CompatibilityWarning[]
   blockingWarnings: CompatibilityWarning[]
@@ -128,7 +126,7 @@ export async function preflightRuleSetConversions(
     return { warnings: [], blockingWarnings: [], blockingWarning: null }
   }
   const conversions = data.remoteSets
-    .filter((item) => item.enabled)
+    .filter(item => item.enabled)
     .flatMap((ruleSet) => {
       const conversion = resolveRuleSetConversionSource(ruleSet, format)
       return conversion ? [{ ruleSet, conversion }] : []
@@ -145,54 +143,44 @@ export async function preflightRuleSetConversions(
           conversionRequest = getConvertedRemoteRuleSet(conversion.source, conversion.target, options)
           inFlightBySource.set(sourceKey, conversionRequest)
         }
-        const converted = await conversionRequest
-        return { ruleSet, conversion, converted, error: false as const }
+        return { ruleSet, conversion, converted: await conversionRequest, error: false as const }
       } catch (error) {
         const errorCode: RuleSetConversionFailureCode = error instanceof RuleSetConversionError
           ? error.code
           : 'unexpected'
-        return {
-          ruleSet,
-          conversion,
-          error: true as const,
-          errorCode,
-        }
+        return { ruleSet, conversion, error: true as const, errorCode }
       }
-    }
+    },
   )
   const warnings: CompatibilityWarning[] = []
-  const blockingWarnings: CompatibilityWarning[] = []
   for (const outcome of outcomes) {
+    const remediation = {
+      target: 'remote-rule-sets' as const,
+      id: outcome.ruleSet.id,
+      sourceOverrideTarget: outcome.conversion.target,
+    }
+    const sourceLabel = `${outcome.ruleSet.name} (${outcome.conversion.source.format})`
+    const targetLabel = `${outcome.ruleSet.name} (${outcome.conversion.target})`
     if (!outcome.error) {
       if (outcome.converted.skippedRuleCount > 0) {
         const skippedTypes = formatSkippedRuleTypes(outcome.converted.skippedRuleTypes)
-        const warning: CompatibilityWarning = {
+        warnings.push({
           code: 'remote-rule-set-conversion-partial',
           client: format,
-          level: options.policy === 'strict' ? 'unsupported' : 'partial',
-          message: options.policy === 'strict'
-            ? `远程规则集 "${outcome.ruleSet.name}" 有 ${outcome.converted.skippedRuleCount} 条规则无法完整转换${skippedTypes ? `（${skippedTypes}）` : ''}；严格完整模式已阻止导出`
-            : `远程规则集 "${outcome.ruleSet.name}" 已转换 ${outcome.converted.convertedRuleCount} 条规则，另有 ${outcome.converted.skippedRuleCount} 条因无法保持语义而跳过${skippedTypes ? `（${skippedTypes}）` : ''}`,
-          messageEn: options.policy === 'strict'
-            ? `Remote rule set "${outcome.ruleSet.name}" has ${outcome.converted.skippedRuleCount} rules that cannot be converted completely${skippedTypes ? ` (${skippedTypes})` : ''}; strict completeness mode blocked the export.`
-            : `Remote rule set "${outcome.ruleSet.name}" converted ${outcome.converted.convertedRuleCount} rules and skipped ${outcome.converted.skippedRuleCount} rules that could not be represented without changing semantics${skippedTypes ? ` (${skippedTypes})` : ''}.`,
-          remediation: {
-            target: 'remote-rule-sets',
-            id: outcome.ruleSet.id,
-            sourceOverrideTarget: outcome.conversion.target,
-          },
+          level: 'unsupported',
+          message: `远程规则集 "${outcome.ruleSet.name}" 有 ${outcome.converted.skippedRuleCount} 条规则无法完整转换${skippedTypes ? `（${skippedTypes}）` : ''}；严格完整模式已阻止导出`,
+          messageEn: `Remote rule set "${outcome.ruleSet.name}" has ${outcome.converted.skippedRuleCount} rules that cannot be converted completely${skippedTypes ? ` (${skippedTypes})` : ''}; strict completeness mode blocked the export.`,
+          remediation,
           transformation: {
             resource: 'remote-rule-set',
-            action: options.policy === 'strict' ? 'block' : 'degrade',
-            source: `${outcome.ruleSet.name} (${outcome.conversion.source.format})`,
-            target: `${outcome.ruleSet.name} (${outcome.conversion.target})`,
+            action: 'block',
+            source: sourceLabel,
+            target: targetLabel,
             convertedCount: outcome.converted.convertedRuleCount,
             skippedCount: outcome.converted.skippedRuleCount,
             reason: 'unsupported-directives',
           },
-        }
-        warnings.push(warning)
-        if (options.policy === 'strict') blockingWarnings.push(warning)
+        })
       }
       continue
     }
@@ -201,32 +189,26 @@ export async function preflightRuleSetConversions(
       outcome.ruleSet.name,
       outcome.conversion.target,
     )
-    const warning: CompatibilityWarning = {
+    warnings.push({
       code: 'remote-rule-set-conversion-failed',
       client: format,
       level: 'unsupported',
       message: failure.message,
       messageEn: failure.messageEn,
-      remediation: {
-        target: 'remote-rule-sets',
-        id: outcome.ruleSet.id,
-        sourceOverrideTarget: outcome.conversion.target,
-      },
+      remediation,
       transformation: {
         resource: 'remote-rule-set',
         action: 'block',
-        source: `${outcome.ruleSet.name} (${outcome.conversion.source.format})`,
-        target: `${outcome.ruleSet.name} (${outcome.conversion.target})`,
+        source: sourceLabel,
+        target: targetLabel,
         reason: failure.reason,
       },
-    }
-    warnings.push(warning)
-    blockingWarnings.push(warning)
+    })
   }
   return {
     warnings,
-    blockingWarnings,
-    blockingWarning: blockingWarnings[0] ?? null,
+    blockingWarnings: warnings,
+    blockingWarning: warnings[0] ?? null,
   }
 }
 
@@ -235,32 +217,29 @@ function describeRuleSetConversionFailure(
   name: string,
   target: ConvertibleRuleSetTarget,
 ): { message: string; messageEn: string; reason: string } {
-  if (code === 'download_failed') {
-    return {
+  const details: Record<RuleSetConversionFailureCode, { message: string; messageEn: string; reason: string }> = {
+    download_failed: {
       message: `远程规则集 "${name}" 在转换预检时下载失败；请检查来源地址和网络状态，或为 ${target} 配置原生规则集`,
       messageEn: `Remote rule set "${name}" could not be downloaded during conversion preflight. Check the source URL and network, or configure a native ${target} rule set.`,
       reason: 'source-download-failed',
-    }
-  }
-  if (code === 'too_large') {
-    return {
+    },
+    too_large: {
       message: `远程规则集 "${name}" 超过 4 MiB 安全转换上限；请精简来源，或为 ${target} 配置原生规则集`,
       messageEn: `Remote rule set "${name}" exceeds the 4 MiB safe-conversion limit. Reduce the source or configure a native ${target} rule set.`,
       reason: 'source-too-large',
-    }
-  }
-  if (code === 'invalid_content') {
-    return {
+    },
+    invalid_content: {
       message: `远程规则集 "${name}" 的内容无法安全转换为 ${target}；请修复来源内容或改用目标客户端原生规则集`,
       messageEn: `Remote rule set "${name}" content cannot be converted safely to ${target}. Repair the source content or use a native rule set for the target client.`,
       reason: 'source-invalid-content',
-    }
+    },
+    unexpected: {
+      message: `远程规则集 "${name}" 无法安全转换为 ${target}；请重试或改用目标客户端原生规则集`,
+      messageEn: `Remote rule set "${name}" cannot be converted safely to ${target}. Retry or use a native rule set for the target client.`,
+      reason: 'conversion-unexpected-failure',
+    },
   }
-  return {
-    message: `远程规则集 "${name}" 无法安全转换为 ${target}；请重试或改用目标客户端原生规则集`,
-    messageEn: `Remote rule set "${name}" cannot be converted safely to ${target}. Retry or use a native rule set for the target client.`,
-    reason: 'conversion-unexpected-failure',
-  }
+  return details[code]
 }
 
 function parseCachedConversionResult(value: string): RuleSetConversionResult | null {
@@ -273,7 +252,8 @@ function parseCachedConversionResult(value: string): RuleSetConversionResult | n
       || !isNonNegativeInteger(parsed.convertedRuleCount)
       || parsed.convertedRuleCount === 0
       || !isNonNegativeInteger(parsed.skippedRuleCount)
-      || !isCountRecord(parsed.skippedRuleTypes)
+      || !isPlainRecord(parsed.skippedRuleTypes)
+      || !Object.values(parsed.skippedRuleTypes).every(isNonNegativeInteger)
     ) return null
     return parsed as RuleSetConversionResult
   } catch {
@@ -285,47 +265,10 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
 
-function isCountRecord(value: unknown): value is Record<string, number> {
-  return isRecord(value)
-    && Object.values(value).every(isNonNegativeInteger)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
 function formatSkippedRuleTypes(counts: Record<string, number>): string {
   return Object.entries(counts)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 6)
     .map(([type, count]) => `${type} × ${count}`)
     .join(', ')
-}
-
-async function readResponseBytesLimited(response: Response, maxBytes: number): Promise<Uint8Array> {
-  if (!response.body) return new Uint8Array()
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel()
-        throw new RuleSetConversionError('too_large', 'Rule set is too large to convert')
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
 }

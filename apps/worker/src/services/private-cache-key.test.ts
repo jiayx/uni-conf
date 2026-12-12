@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildPrivateCacheKey } from './private-cache-key'
+import { buildPrivateCacheKey } from './crypto-utils'
 
 describe('buildPrivateCacheKey', () => {
   it('uses a versioned SHA-256 digest without exposing sensitive input', async () => {

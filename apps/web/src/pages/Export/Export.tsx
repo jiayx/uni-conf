@@ -9,38 +9,45 @@ import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
 import { Button } from '@/components/ui/Button/Button'
 import { Card } from '@/components/ui/Card/Card'
 import { Badge } from '@/components/ui/Badge/Badge'
-import { Modal, ModalClose } from '@/components/ui/Modal/Modal'
+import { FormModal, Modal } from '@/components/ui/Modal/Modal'
 import { Input } from '@/components/ui/Input/Input'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { AdvancedDetails, CheckboxField, SelectField } from '@/components/ui/FormFields/FormFields'
+import { MultiSelect } from '@/components/ui/MultiSelect/MultiSelect'
+import { PlusIcon } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
 import { CompatibilityWarningNotice } from '@/components/export/CompatibilityWarningNotice/CompatibilityWarningNotice'
 import { TransformationReport } from '@/components/export/TransformationReport/TransformationReport'
 import { api } from '@/lib/api'
 import { saveExportDownload } from '@/core/export/download-file'
 import { maskSubscriptionTokenUrl } from '@/core/sources/source-url-privacy'
-import {
-  EXPORT_FORMAT_NAMES,
-  EXPORT_FORMAT_OPTIONS,
-} from '@/core/export/formats'
+import { EXPORT_FORMAT_NAMES, EXPORT_FORMAT_OPTIONS } from '@/core/export/formats'
 import { exportConfigScopeSummary } from '@/core/export/scope-summary'
 import { exportWarningSummaryText, summarizeExportWarnings } from '@/core/export/warning-summary'
 import { highlightExportContent } from '@/core/export/config-syntax'
-import {
-  buildPublicSubscriptionUrl,
-  buildSubscriptionDisplayName,
-} from '@/core/export/quick-subscriptions'
-import { buildClientImportLink } from '@/core/export/client-import-schemes'
-import { writeClipboardText } from '@/core/clipboard/write-text'
+import { buildPublicSubscriptionUrl, buildSubscriptionDisplayName } from '@/core/export/quick-subscriptions'
+import { buildClientImportLink, type ClientImportLink } from '@/core/export/client-import-schemes'
+import { useCopyWithFeedback } from '@/core/hooks/useCopyWithFeedback'
+import { useFormModal } from '@/core/hooks/useFormModal'
+import { useRowAction } from '@/core/hooks/useRowAction'
+import { useSetToggle } from '@/core/hooks/useSetToggle'
 import { useRequestedEdit } from '@/core/navigation/use-requested-edit'
-import { formValuesEqual, useUnsavedChangesGuard } from '@/core/forms/use-unsaved-changes'
 import { describeCompatibleRuleSetFormats, getRemoteRuleSetCompatibilityMode, isRemoteRuleSetCompatible } from '@/core/remote-rules/compatibility'
-import {
-  getExportClientCapabilities,
-  getExportSubscriptionFilename,
-  isWorkspaceEntityId,
-} from '@uni-conf/shared'
-import type { CompatibilityWarning, ExportArtifactValidationResult, ExportConfig, ExportDownloadReadiness, ExportFormat, NodeCollection, ProxyGroup, ProxyRule, RemoteRuleSet, RuleSetConversionPolicy } from '@uni-conf/types'
+import { getExportClientCapabilities, getExportSubscriptionFilename, isWorkspaceEntityId } from '@uni-conf/shared'
+import type {
+  CompatibilityWarning,
+  ExportArtifactValidationResult,
+  ExportConfig,
+  ExportDownloadReadiness,
+  ExportFormat,
+  NodeCollection,
+  ProxyGroup,
+  ProxyRule,
+  RemoteRuleSet,
+  RuleSetConversionPolicy,
+} from '@uni-conf/types'
+import pageStyles from '@/styles/page.module.css'
 import styles from './Export.module.css'
 
 const BASE_URL = window.location.origin
@@ -57,7 +64,7 @@ interface ExportForm {
   ruleSetConversionPolicy: 'inherit' | RuleSetConversionPolicy
 }
 
-const EMPTY_FORM: ExportForm = {
+const createEmptyForm = (): ExportForm => ({
   name: '',
   format: 'mihomo',
   enabled: true,
@@ -66,39 +73,44 @@ const EMPTY_FORM: ExportForm = {
   includeRuleIds: [],
   includeRemoteSetIds: [],
   ruleSetConversionPolicy: 'inherit',
-}
+})
+
+const configToForm = (config: ExportConfig, name = config.name): ExportForm => ({
+  name,
+  format: config.format,
+  enabled: config.enabled,
+  includeCollectionIds: [...config.includeCollectionIds],
+  includeGroupIds: [...config.includeGroupIds],
+  includeRuleIds: [...config.includeRuleIds],
+  includeRemoteSetIds: [...config.includeRemoteSetIds],
+  ruleSetConversionPolicy: config.ruleSetConversionPolicy ?? 'inherit',
+})
+
+const isDefaultExportConfig = (config: ExportConfig): boolean =>
+  isWorkspaceEntityId(config.id, DEFAULT_EXPORT_CONFIG_ID)
 
 export function Export() {
   const { t } = useTranslation()
   const confirmAction = useConfirmDialog()
   const [configs, setConfigs] = useState<ExportConfig[]>([])
-  const [globalRuleSetConversionPolicy, setGlobalRuleSetConversionPolicy] =
-    useState<RuleSetConversionPolicy | null>(null)
+  const [globalRuleSetConversionPolicy, setGlobalRuleSetConversionPolicy] = useState<RuleSetConversionPolicy | null>(null)
   const [collections, setCollections] = useState<NodeCollection[]>([])
   const [groups, setGroups] = useState<ProxyGroup[]>([])
   const [rules, setRules] = useState<ProxyRule[]>([])
   const [remoteSets, setRemoteSets] = useState<RemoteRuleSet[]>([])
   const [loading, setLoading] = useState(true)
-  const [showModal, setShowModal] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [form, setForm] = useState<ExportForm>(EMPTY_FORM)
-  const [initialForm, setInitialForm] = useState<ExportForm>(EMPTY_FORM)
-  const [copied, setCopied] = useState<string | null>(null)
-  const [downloadError, setDownloadError] = useState<unknown | null>(null)
-  const [formError, setFormError] = useState<unknown | null>(null)
-  const [formSaving, setFormSaving] = useState(false)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
-  const [downloadingId, setDownloadingId] = useState<string | null>(null)
-  const [resettingId, setResettingId] = useState<string | null>(null)
-  const [togglingId, setTogglingId] = useState<string | null>(null)
   const [previewModal, setPreviewModal] = useState<PreviewModalState | null>(null)
   const [subscriptionQr, setSubscriptionQr] = useState<{ title: string; url: string } | null>(null)
-  const [revealedUrlScopes, setRevealedUrlScopes] = useState<Set<string>>(() => new Set())
-  const selectedFormatCapabilities = getExportClientCapabilities(form.format)
-  const formDirty = showModal && !formValuesEqual(form, initialForm)
-  useUnsavedChangesGuard(formDirty)
+  const [revealedUrlScopes, toggleUrlVisibility, setRevealedUrlScopes] = useSetToggle<string>()
+  const modal = useFormModal<ExportForm, ExportConfig>(createEmptyForm)
+  const { openEdit: openModalEdit } = modal
+  const rowAction = useRowAction()
+  const { setError: setRowActionError } = rowAction
+  const { isCopied, copy } = useCopyWithFeedback()
   const previewRequestRef = useRef(0)
+
+  const selectedFormatCapabilities = getExportClientCapabilities(modal.form.format)
 
   const load = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true)
@@ -119,103 +131,65 @@ export function Export() {
       if (nextSettings) setGlobalRuleSetConversionPolicy(nextSettings.ruleSetConversionPolicy)
       setRevealedUrlScopes(new Set())
     } catch (error) {
-      setDownloadError(error)
+      setRowActionError(error)
     } finally {
       if (showLoading) setLoading(false)
     }
-  }, [])
+  }, [setRevealedUrlScopes, setRowActionError])
 
-  useEffect(() => {
-    queueMicrotask(() => {
-      void load()
-    })
-  }, [load])
+  useEffect(() => { queueMicrotask(() => { void load() }) }, [load])
 
-  const openCreate = () => {
-    setEditingId(null)
-    setForm(EMPTY_FORM)
-    setInitialForm(EMPTY_FORM)
-    setFormError(null)
-    setShowModal(true)
-  }
+  const openEdit = useCallback((config: ExportConfig) => {
+    openModalEdit(config, configToForm(config))
+  }, [openModalEdit])
 
   const openDuplicate = (config: ExportConfig) => {
-    const nextForm: ExportForm = {
-      name: t('export.copy_name', { name: config.name }),
-      format: config.format,
-      enabled: config.enabled,
-      includeCollectionIds: [...config.includeCollectionIds],
-      includeGroupIds: [...config.includeGroupIds],
-      includeRuleIds: [...config.includeRuleIds],
-      includeRemoteSetIds: [...config.includeRemoteSetIds],
-      ruleSetConversionPolicy: config.ruleSetConversionPolicy ?? 'inherit',
-    }
-    setEditingId(null)
-    setForm(nextForm)
-    setInitialForm(nextForm)
-    setFormError(null)
-    setShowModal(true)
-  }
-
-  const openEdit = (config: ExportConfig) => {
-    const nextForm: ExportForm = {
-      name: config.name,
-      format: config.format,
-      enabled: config.enabled,
-      includeCollectionIds: config.includeCollectionIds,
-      includeGroupIds: config.includeGroupIds,
-      includeRuleIds: config.includeRuleIds,
-      includeRemoteSetIds: config.includeRemoteSetIds,
-      ruleSetConversionPolicy: config.ruleSetConversionPolicy ?? 'inherit',
-    }
-    setEditingId(config.id)
-    setForm(nextForm)
-    setInitialForm(nextForm)
-    setFormError(null)
-    setShowModal(true)
+    modal.openCreate(configToForm(config, t('export.copy_name', { name: config.name })))
   }
 
   useRequestedEdit(configs.filter(config => !isDefaultExportConfig(config)), openEdit)
 
-  const closeFormModal = () => {
-    setShowModal(false)
-    setEditingId(null)
-    setForm(EMPTY_FORM)
-    setInitialForm(EMPTY_FORM)
-    setFormError(null)
+  const hideRevealedUrl = (id: string) => {
+    setRevealedUrlScopes(current => {
+      if (!current.has(id)) return current
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
   }
 
   const handleSave = async () => {
     const payload = {
-      name: form.name,
-      format: form.format,
-      enabled: form.enabled,
-      includeCollectionIds: form.includeCollectionIds,
-      includeGroupIds: form.includeGroupIds,
-      includeRuleIds: form.includeRuleIds,
-      includeRemoteSetIds: form.includeRemoteSetIds,
+      ...modal.form,
       ruleSetConversionPolicy:
-        form.ruleSetConversionPolicy === 'inherit' ? null : form.ruleSetConversionPolicy,
+        modal.form.ruleSetConversionPolicy === 'inherit' ? null : modal.form.ruleSetConversionPolicy,
     }
-    setFormSaving(true)
-    setFormError(null)
+    modal.setSaving(true)
+    modal.setError(null)
     try {
-      let savedConfig: ExportConfig
-      if (editingId) {
-        savedConfig = await api.export.updateConfig(editingId, payload)
-        setConfigs(current => current.map(config => config.id === savedConfig.id ? savedConfig : config))
+      if (modal.editing) {
+        const saved = await api.export.updateConfig(modal.editing.id, payload)
+        setConfigs(current => current.map(c => (c.id === saved.id ? saved : c)))
       } else {
-        savedConfig = await api.export.createConfig(payload)
-        setConfigs(current => [...current, savedConfig])
+        const saved = await api.export.createConfig(payload)
+        setConfigs(current => [...current, saved])
       }
-      setShowModal(false)
-      setEditingId(null)
-      setForm(EMPTY_FORM)
+      modal.setOpen(false)
+      modal.setEditing(null)
+      modal.setForm(createEmptyForm())
     } catch (error) {
-      setFormError(error)
+      modal.setError(error)
     } finally {
-      setFormSaving(false)
+      modal.setSaving(false)
     }
+  }
+
+  const runConfigAction = async (busyKey: string, task: () => Promise<string | void>) => {
+    setActionNotice(null)
+    await rowAction.run(busyKey, async () => {
+      const notice = await task()
+      if (notice) setActionNotice(notice)
+    })
   }
 
   const handleDelete = async (config: ExportConfig) => {
@@ -224,111 +198,54 @@ export function Export() {
       confirmLabel: t('common.delete'),
       danger: true,
     }))) return
-    setDeletingId(config.id)
-    setDownloadError(null)
-    setActionNotice(null)
-    try {
+    await runConfigAction(`delete:${config.id}`, async () => {
       await api.export.deleteConfig(config.id)
       setConfigs(current => current.filter(item => item.id !== config.id))
-      setRevealedUrlScopes(current => {
-        const next = new Set(current)
-        next.delete(config.id)
-        return next
-      })
-    } catch (error) {
-      setDownloadError(error)
-    } finally {
-      setDeletingId(null)
-    }
-  }
-
-  const toggleUrlVisibility = (scope: string) => {
-    const revealed = revealedUrlScopes.has(scope)
-    setRevealedUrlScopes(current => {
-      const next = new Set(current)
-      if (revealed) next.delete(scope)
-      else next.add(scope)
-      return next
+      hideRevealedUrl(config.id)
     })
   }
 
   const handleResetToken = async (config: ExportConfig) => {
-    const profileName = isDefaultExportConfig(config)
-      ? t('export.default_profile_name')
-      : config.name
+    const profileName = isDefaultExportConfig(config) ? t('export.default_profile_name') : config.name
     if (!(await confirmAction({
       title: t('export.reset_token_title'),
       description: t('export.reset_token_confirm_named', { name: profileName }),
       confirmLabel: t('export.reset_token'),
       danger: true,
     }))) return
-    setResettingId(config.id)
-    setDownloadError(null)
-    setActionNotice(null)
-    try {
+    await runConfigAction(`reset:${config.id}`, async () => {
       const updated = await api.export.resetToken(config.id)
-      setConfigs(current => current.map(item => item.id === updated.id ? updated : item))
-      setRevealedUrlScopes(current => {
-        const next = new Set(current)
-        next.delete(config.id)
-        return next
-      })
-      setActionNotice(t('export.token_reset_success'))
-    } catch (e) {
-      setDownloadError(e)
-    } finally {
-      setResettingId(null)
-    }
+      setConfigs(current => current.map(item => (item.id === updated.id ? updated : item)))
+      hideRevealedUrl(config.id)
+      return t('export.token_reset_success')
+    })
   }
 
   const handleToggleEnabled = async (config: ExportConfig) => {
     const nextEnabled = !config.enabled
-    const profileName = isDefaultExportConfig(config)
-      ? t('export.default_profile_name')
-      : config.name
+    const profileName = isDefaultExportConfig(config) ? t('export.default_profile_name') : config.name
     if (!nextEnabled && !(await confirmAction({
       title: t('export.pause_subscription_title'),
       description: t('export.pause_confirm_named', { name: profileName }),
       confirmLabel: t('export.pause_subscription'),
       danger: true,
     }))) return
-    setTogglingId(config.id)
-    setDownloadError(null)
-    setActionNotice(null)
-    try {
+    await runConfigAction(`toggle:${config.id}`, async () => {
       const updated = await api.export.updateConfig(config.id, { enabled: nextEnabled })
-      setConfigs(current => current.map(item => item.id === updated.id ? updated : item))
-      setActionNotice(t(nextEnabled ? 'export.link_resumed_success' : 'export.link_paused_success'))
-    } catch (e) {
-      setDownloadError(e)
-    } finally {
-      setTogglingId(null)
-    }
+      setConfigs(current => current.map(item => (item.id === updated.id ? updated : item)))
+      return t(nextEnabled ? 'export.link_resumed_success' : 'export.link_paused_success')
+    })
   }
 
-  const handleDownloadFormat = async (config: ExportConfig, format: ExportFormat) => {
-    const key = `${config.id}:${format}`
-    setDownloadingId(key)
-    setDownloadError(null)
-    try {
+  const handleDownloadFormat = (config: ExportConfig, format: ExportFormat) =>
+    rowAction.run(`download:${config.id}:${format}`, async () => {
       saveExportDownload(await api.export.downloadFormat(format, config.id))
-    } catch (e) {
-      setDownloadError(e)
-    } finally {
-      setDownloadingId(null)
-    }
-  }
-
-  const handleDownload = async (config: ExportConfig) => {
-    await handleDownloadFormat(config, config.format)
-  }
+    })
 
   const handlePreviewFormat = async (key: string, title: string, format: ExportFormat, configId?: string) => {
     const requestId = previewRequestRef.current + 1
     previewRequestRef.current = requestId
-    const previous = previewModal?.key === key && previewModal.status === 'ready'
-      ? previewModal
-      : null
+    const previous = previewModal?.key === key && previewModal.status === 'ready' ? previewModal : null
     setPreviewModal(previous
       ? { ...previous, refreshing: true, refreshError: undefined }
       : { key, title, format, configId, status: 'loading' })
@@ -336,11 +253,7 @@ export function Export() {
       const result = await api.export.previewFormat(format, configId)
       if (previewRequestRef.current !== requestId) return
       setPreviewModal({
-        key,
-        title,
-        format,
-        configId,
-        status: 'ready',
+        key, title, format, configId, status: 'ready',
         content: result.content,
         contentType: result.contentType,
         warnings: result.warnings ?? [],
@@ -358,18 +271,12 @@ export function Export() {
   }
 
   const copyUrl = async (url: string, id: string) => {
-    setDownloadError(null)
-    try {
-      await writeClipboardText(url)
-      setCopied(id)
-      setTimeout(() => setCopied(null), 2000)
-    } catch {
-      setDownloadError(new Error(t('common.clipboard_copy_failed')))
-    }
+    rowAction.setError(null)
+    if (!(await copy(url, id))) rowAction.setError(new Error(t('common.clipboard_copy_failed')))
   }
 
   const handleFormatChange = (format: ExportFormat) => {
-    setForm(f => ({
+    modal.setForm(f => ({
       ...f,
       format,
       includeRemoteSetIds: f.includeRemoteSetIds.filter(id => {
@@ -388,24 +295,22 @@ export function Export() {
     : t('export.conversion_policy_badge_inherit')
   const conversionPolicyLabel = (policy: ExportConfig['ruleSetConversionPolicy']) =>
     policy ? t(`export.conversion_policy_badge_${policy}`) : inheritedConversionPolicyLabel
-  const conversionPolicyBadgeVariant = (
-    policy: ExportConfig['ruleSetConversionPolicy'],
-  ): 'warning' | 'info' | 'default' =>
+  const conversionPolicyBadgeVariant = (policy: ExportConfig['ruleSetConversionPolicy']): 'warning' | 'info' | 'default' =>
     policy === 'strict' ? 'warning' : policy === 'compatible' ? 'info' : 'default'
 
   return (
-    <div className={styles.page}>
+    <div className={pageStyles.pageLg}>
       <PageHeader
         title={t('export.title')}
         description={t('export.description')}
-        actions={<Button onClick={openCreate} icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>}>{t('export.new_config')}</Button>}
+        actions={<Button onClick={() => modal.openCreate()} icon={<PlusIcon />}>{t('export.new_config')}</Button>}
       />
-      {actionNotice && <div className={styles.success} role="status">{actionNotice}</div>}
-      {downloadError != null && <ErrorNotice error={downloadError} className={styles.error} />}
+      {actionNotice && <div className={pageStyles.successBanner} role="status">{actionNotice}</div>}
+      {rowAction.error != null && <ErrorNotice error={rowAction.error} className={pageStyles.errorBanner} />}
       {loading ? (
-        <div className={styles.loading}>{t('common.loading')}</div>
+        <div className={pageStyles.loading}>{t('common.loading')}</div>
       ) : configs.length === 0 ? (
-        <EmptyState title={t('export.empty_title')} description={t('export.empty_description')} action={{ label: t('export.new_config'), onClick: openCreate }} />
+        <EmptyState title={t('export.empty_title')} description={t('export.empty_description')} action={{ label: t('export.new_config'), onClick: () => modal.openCreate() }} />
       ) : (
         <div className={styles.list}>
           {defaultConfig && (
@@ -424,13 +329,13 @@ export function Export() {
                   <EnabledSwitch
                     checked={defaultConfig.enabled}
                     aria-label={defaultConfig.name}
-                    loading={togglingId === defaultConfig.id}
+                    loading={rowAction.busyId === `toggle:${defaultConfig.id}`}
                     onClick={() => void handleToggleEnabled(defaultConfig)}
                   />
                   <Button
                     variant="secondary"
                     size="sm"
-                    loading={resettingId === defaultConfig.id}
+                    loading={rowAction.busyId === `reset:${defaultConfig.id}`}
                     onClick={() => void handleResetToken(defaultConfig)}
                   >{t('export.reset_token')}</Button>
                 </div>
@@ -443,103 +348,69 @@ export function Export() {
                     {t(revealedUrlScopes.has(defaultConfig.id) ? 'export.hide_urls' : 'export.reveal_urls')}
                   </Button>
                 </div>
-                <UniversalSubscriptionLinks key={defaultConfig.token} origin={BASE_URL} token={defaultConfig.token}
-                  enabled={defaultConfig.enabled} revealed={revealedUrlScopes.has(defaultConfig.id)} />
-                <details className={styles.advanced}>
-                  <summary>{t('export.client_specific_links')}</summary>
+                <UniversalSubscriptionLinks
+                  key={defaultConfig.token}
+                  origin={BASE_URL}
+                  token={defaultConfig.token}
+                  enabled={defaultConfig.enabled}
+                  revealed={revealedUrlScopes.has(defaultConfig.id)}
+                />
+                <AdvancedDetails summary={t('export.client_specific_links')} className={styles.advancedSummary}>
                   <p className={styles.scopeText}>{t('export.client_specific_hint')}</p>
                   <div className={styles.quickFormatList}>
-                  {EXPORT_FORMAT_OPTIONS.map(item => {
-                    const filename = getExportSubscriptionFilename(item.value)
-                    const subUrl = buildPublicSubscriptionUrl(
-                      BASE_URL,
-                      defaultConfig.token,
-                      filename,
-                      buildSubscriptionDisplayName(
-                        defaultConfig.name,
-                        EXPORT_FORMAT_NAMES[item.value],
-                      ),
-                    )
-                    const actionKey = `${defaultConfig.id}:${item.value}`
-                    const importLink = buildClientImportLink(
-                      item.value,
-                      subUrl,
-                      buildSubscriptionDisplayName(defaultConfig.name, EXPORT_FORMAT_NAMES[item.value]),
-                    )
-                    return (
-                      <div key={item.value} className={styles.quickFormatRow}>
-                        <button
-                          type="button"
-                          className={styles.quickFormatPreview}
-                          disabled={!defaultConfig.enabled}
-                          aria-label={t('export.preview_format', {
-                            name: t(`export.formats.${item.value}`),
-                          })}
-                          onClick={() => void handlePreviewFormat(
-                            actionKey,
-                            t(`export.formats.${item.value}`),
-                            item.value,
-                          )}
-                        >
-                          <strong className={styles.quickFormatName}>{t(`export.formats.${item.value}`)}</strong>
-                          <code className={styles.urlCode}>{revealedUrlScopes.has(defaultConfig.id) ? subUrl : maskSubscriptionTokenUrl(subUrl)}</code>
-                        </button>
-                        <div className={styles.quickFormatActions}>
-                          {importLink && (defaultConfig.enabled ? (
-                            <a
-                              className={styles.importLink}
-                              href={importLink.url}
-                              aria-label={t('export.import_to_app', { app: importLink.appName })}
-                            >{t('export.one_click_import')}</a>
-                          ) : (
-                            <span className={`${styles.importLink} ${styles.importLinkDisabled}`} aria-disabled="true">
-                              {t('export.one_click_import')}
-                            </span>
-                          ))}
-                          <IconActionButton
-                            action={copied === actionKey ? 'copied' : 'copy'}
-                            aria-label={copied === actionKey ? t('common.copied') : t('export.copy_url')}
+                    {EXPORT_FORMAT_OPTIONS.map(item => {
+                      const displayName = buildSubscriptionDisplayName(defaultConfig.name, EXPORT_FORMAT_NAMES[item.value])
+                      const subUrl = buildPublicSubscriptionUrl(
+                        BASE_URL, defaultConfig.token, getExportSubscriptionFilename(item.value), displayName,
+                      )
+                      const actionKey = `${defaultConfig.id}:${item.value}`
+                      const formatName = t(`export.formats.${item.value}`)
+                      return (
+                        <div key={item.value} className={styles.quickFormatRow}>
+                          <button
+                            type="button"
+                            className={styles.quickFormatPreview}
                             disabled={!defaultConfig.enabled}
-                            onClick={() => void copyUrl(subUrl, actionKey)}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={!defaultConfig.enabled}
-                            onClick={() => setSubscriptionQr({
-                              title: t('export.qr_title', { name: t(`export.formats.${item.value}`) }),
-                              url: subUrl,
-                            })}
-                          >{t('export.scan_to_add')}</Button>
-                          <QuickExportMoreMenu
-                            disabled={!defaultConfig.enabled || downloadingId === actionKey}
-                            onPreview={() => void handlePreviewFormat(
-                              actionKey,
-                              t(`export.formats.${item.value}`),
-                              item.value,
-                            )}
-                            onDownload={() => void handleDownloadFormat(defaultConfig, item.value)}
-                          />
+                            aria-label={t('export.preview_format', { name: formatName })}
+                            onClick={() => void handlePreviewFormat(actionKey, formatName, item.value)}
+                          >
+                            <strong className={styles.quickFormatName}>{formatName}</strong>
+                            <code className={styles.urlCode}>
+                              {revealedUrlScopes.has(defaultConfig.id) ? subUrl : maskSubscriptionTokenUrl(subUrl)}
+                            </code>
+                          </button>
+                          <div className={styles.quickFormatActions}>
+                            <SubscriptionUrlActions
+                              enabled={defaultConfig.enabled}
+                              importLink={buildClientImportLink(item.value, subUrl, displayName)}
+                              copied={isCopied(actionKey)}
+                              onCopy={() => void copyUrl(subUrl, actionKey)}
+                              onShowQr={() => setSubscriptionQr({ title: t('export.qr_title', { name: formatName }), url: subUrl })}
+                            />
+                            <QuickExportMoreMenu
+                              disabled={!defaultConfig.enabled || rowAction.busyId === `download:${actionKey}`}
+                              onPreview={() => void handlePreviewFormat(actionKey, formatName, item.value)}
+                              onDownload={() => void handleDownloadFormat(defaultConfig, item.value)}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    )
-                  })}
+                      )
+                    })}
                   </div>
-                </details>
+                </AdvancedDetails>
               </div>
             </Card>
           )}
           {advancedConfigs.length > 0 && <div className={styles.sectionLabel}>{t('export.advanced_profiles')}</div>}
           {advancedConfigs.map(cfg => {
-            const filename = getExportSubscriptionFilename(cfg.format)
             const subUrl = buildPublicSubscriptionUrl(
               BASE_URL,
               cfg.token,
-              filename,
+              getExportSubscriptionFilename(cfg.format),
               buildSubscriptionDisplayName(cfg.name, EXPORT_FORMAT_NAMES[cfg.format]),
             )
-            const importLink = buildClientImportLink(cfg.format, subUrl, cfg.name)
-            const scopeText = exportConfigScopeSummary(cfg, collections, groups, rules, remoteSets, t)
+            const deleting = rowAction.busyId === `delete:${cfg.id}`
+            const actionKey = `${cfg.id}:${cfg.format}`
             return (
               <Card key={cfg.id} className={styles.configCard}>
                 <div className={styles.configHeader}>
@@ -551,45 +422,43 @@ export function Export() {
                         {conversionPolicyLabel(cfg.ruleSetConversionPolicy)}
                       </Badge>
                     </div>
-                    <div className={styles.scopeText}>{scopeText}</div>
+                    <div className={styles.scopeText}>
+                      {exportConfigScopeSummary(cfg, collections, groups, rules, remoteSets, t)}
+                    </div>
                   </div>
                   <div className={styles.configActions}>
                     <EnabledSwitch
                       checked={cfg.enabled}
                       aria-label={cfg.name}
-                      disabled={deletingId === cfg.id}
-                      loading={togglingId === cfg.id}
+                      disabled={deleting}
+                      loading={rowAction.busyId === `toggle:${cfg.id}`}
                       onClick={() => void handleToggleEnabled(cfg)}
                     />
-                    <IconActionButton
-                      action="edit"
-                      disabled={deletingId === cfg.id}
-                      onClick={() => openEdit(cfg)}
-                    />
-                    <Button variant="ghost" size="sm" disabled={deletingId === cfg.id} onClick={() => openDuplicate(cfg)}>
+                    <IconActionButton action="edit" disabled={deleting} onClick={() => openEdit(cfg)} />
+                    <Button variant="ghost" size="sm" disabled={deleting} onClick={() => openDuplicate(cfg)}>
                       {t('export.duplicate_config')}
                     </Button>
                     <Button
                       variant="secondary" size="sm"
-                      disabled={!cfg.enabled || deletingId === cfg.id}
-                      loading={previewModal?.key === `${cfg.id}:${cfg.format}` && previewModal.status === 'loading'}
-                      onClick={() => void handlePreviewFormat(`${cfg.id}:${cfg.format}`, `${cfg.name} · ${t(`export.formats.${cfg.format}`)}`, cfg.format, cfg.id)}
+                      disabled={!cfg.enabled || deleting}
+                      loading={previewModal?.key === actionKey && previewModal.status === 'loading'}
+                      onClick={() => void handlePreviewFormat(actionKey, `${cfg.name} · ${t(`export.formats.${cfg.format}`)}`, cfg.format, cfg.id)}
                     >{t('export.preview_config')}</Button>
                     <Button
                       variant="secondary" size="sm"
-                      disabled={!cfg.enabled || deletingId === cfg.id}
-                      loading={downloadingId === `${cfg.id}:${cfg.format}`}
-                      onClick={() => void handleDownload(cfg)}
+                      disabled={!cfg.enabled || deleting}
+                      loading={rowAction.busyId === `download:${actionKey}`}
+                      onClick={() => void handleDownloadFormat(cfg, cfg.format)}
                     >{t('export.download')}</Button>
                     <Button
                       variant="secondary" size="sm"
-                      disabled={deletingId === cfg.id}
-                      loading={resettingId === cfg.id}
+                      disabled={deleting}
+                      loading={rowAction.busyId === `reset:${cfg.id}`}
                       onClick={() => void handleResetToken(cfg)}
                     >{t('export.reset_token')}</Button>
                     <IconActionButton
                       action="delete"
-                      loading={deletingId === cfg.id}
+                      loading={deleting}
                       aria-label={t('export.delete_config_named', { name: cfg.name })}
                       onClick={() => void handleDelete(cfg)}
                     />
@@ -599,33 +468,16 @@ export function Export() {
                 <div className={styles.urlRow}>
                   <span className={styles.urlLabel}>{t('export.subscription_url')}</span>
                   <div className={styles.urlBox}>
-                    <code className={styles.urlCode}>{revealedUrlScopes.has(cfg.id) ? subUrl : maskSubscriptionTokenUrl(subUrl)}</code>
-                    {importLink && (cfg.enabled ? (
-                      <a
-                        className={styles.importLink}
-                        href={importLink.url}
-                        aria-label={t('export.import_to_app', { app: importLink.appName })}
-                      >{t('export.one_click_import')}</a>
-                    ) : (
-                      <span className={`${styles.importLink} ${styles.importLinkDisabled}`} aria-disabled="true">
-                        {t('export.one_click_import')}
-                      </span>
-                    ))}
-                    <IconActionButton
-                      action={copied === cfg.id ? 'copied' : 'copy'}
-                      aria-label={copied === cfg.id ? t('common.copied') : t('export.copy_url')}
-                      disabled={!cfg.enabled}
-                      onClick={() => void copyUrl(subUrl, cfg.id)}
+                    <code className={styles.urlCode}>
+                      {revealedUrlScopes.has(cfg.id) ? subUrl : maskSubscriptionTokenUrl(subUrl)}
+                    </code>
+                    <SubscriptionUrlActions
+                      enabled={cfg.enabled}
+                      importLink={buildClientImportLink(cfg.format, subUrl, cfg.name)}
+                      copied={isCopied(cfg.id)}
+                      onCopy={() => void copyUrl(subUrl, cfg.id)}
+                      onShowQr={() => setSubscriptionQr({ title: t('export.qr_title', { name: cfg.name }), url: subUrl })}
                     />
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={!cfg.enabled}
-                      onClick={() => setSubscriptionQr({
-                        title: t('export.qr_title', { name: cfg.name }),
-                        url: subUrl,
-                      })}
-                    >{t('export.scan_to_add')}</Button>
                     <Button variant="ghost" size="sm" onClick={() => toggleUrlVisibility(cfg.id)}>
                       {t(revealedUrlScopes.has(cfg.id) ? 'export.hide_url' : 'export.reveal_url')}
                     </Button>
@@ -636,125 +488,133 @@ export function Export() {
           })}
         </div>
       )}
-      <Modal
-        open={showModal}
-        dirty={formDirty}
-        onOpenChange={open => {
-          if (!open) closeFormModal()
-        }}
-        title={editingId ? t('export.edit_config') : t('export.new_config')}
-        closeDisabled={formSaving}
-        footer={<><ModalClose><Button variant="secondary" disabled={formSaving}>{t('common.cancel')}</Button></ModalClose><Button loading={formSaving} onClick={() => void handleSave()}>{t('common.save')}</Button></>}
+
+      <FormModal
+        open={modal.open}
+        dirty={modal.dirty}
+        onClose={modal.close}
+        onSave={handleSave}
+        saving={modal.saving}
+        title={modal.editing ? t('export.edit_config') : t('export.new_config')}
       >
-        {formError != null && <ErrorNotice error={formError} className={styles.error} />}
-        <Input label={t('export.name_optional')} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder={t('export.name_placeholder')} />
-        <div>
-          <label className={styles.selectLabel} htmlFor="export-profile-format">{t('export.format')}</label>
-          <select id="export-profile-format" className={styles.select} value={form.format} onChange={e => handleFormatChange(e.target.value as ExportFormat)}>
-            {EXPORT_FORMAT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-          <div className={styles.formatCapabilityHint}>
-            {selectedFormatCapabilities.outputKind === 'node-subscription'
-              ? t('export.format_node_subscription_capability_hint', {
-                  protocols: selectedFormatCapabilities.nodeProtocols.join(', '),
-                })
-              : t('export.format_full_config_capability_hint', {
-                  protocols: selectedFormatCapabilities.nodeProtocols.join(', '),
-                  dnsCapability: t('export.dns_capability_unified'),
-                })}
-          </div>
-        </div>
-        <div>
-          <label className={styles.selectLabel} htmlFor="export-profile-conversion-policy">
-            {t('export.conversion_policy')}
-          </label>
-          <select
-            id="export-profile-conversion-policy"
-            className={styles.select}
-            value={form.ruleSetConversionPolicy}
-            onChange={e => setForm(f => ({
-              ...f,
-              ruleSetConversionPolicy: e.target.value as ExportForm['ruleSetConversionPolicy'],
-            }))}
-          >
-            <option value="inherit">{t('export.conversion_policy_inherit')}</option>
-            <option value="compatible">{t('settings.rule_set_conversion_compatible')}</option>
-            <option value="strict">{t('settings.rule_set_conversion_strict')}</option>
-          </select>
-          <div className={styles.formatCapabilityHint}>
-            {form.ruleSetConversionPolicy === 'inherit' && globalRuleSetConversionPolicy
-              ? t('export.conversion_policy_hint_inherit_effective', {
-                  policy: t(`settings.rule_set_conversion_${globalRuleSetConversionPolicy}`),
-                })
-              : t(`export.conversion_policy_hint_${form.ruleSetConversionPolicy}`)}
-          </div>
-        </div>
-        <label className={styles.checkboxRow}>
-          <input type="checkbox" checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
-          <span>{t('export.enable_config')}</span>
-        </label>
-        <details className={styles.advanced}>
-          <summary>{t('export.advanced_scope')}</summary>
-          <div className={styles.advancedBody}>
-            <MultiSelect
-              label={t('export.scope_collections')}
-              emptyText={t('export.scope_collections_all')}
-              options={collections.map(item => ({ id: item.id, label: item.name }))}
-              value={form.includeCollectionIds}
-              onChange={includeCollectionIds => setForm(f => ({ ...f, includeCollectionIds }))}
-            />
-            <MultiSelect
-              label={t('export.scope_groups')}
-              emptyText={t('export.scope_groups_all')}
-              options={groups.map(item => ({ id: item.id, label: item.name }))}
-              value={form.includeGroupIds}
-              onChange={includeGroupIds => setForm(f => ({ ...f, includeGroupIds }))}
-            />
-            <MultiSelect
-              label={t('export.scope_rules')}
-              emptyText={t('export.scope_rules_all')}
-              options={rules.map(item => ({ id: item.id, label: `${item.type}, ${item.payload}` }))}
-              value={form.includeRuleIds}
-              onChange={includeRuleIds => setForm(f => ({ ...f, includeRuleIds }))}
-            />
-            <MultiSelect
-              label={t('export.scope_remote_sets')}
-              emptyText={t('export.scope_remote_sets_all')}
-              hint={t('export.compatible_remote_sets_hint', {
-                format: form.format,
-                formats: describeCompatibleRuleSetFormats(form.format, t),
-              }) + ` ${t('export.auto_conversion_hint')}`}
-              options={remoteSets.map(item => {
-                const compatibilityMode = getRemoteRuleSetCompatibilityMode(form.format, item)
-                const compatible = compatibilityMode !== 'unsupported'
-                const formatLabel = item.presetSource === 'quixotic'
-                  ? t('export.remote_set_dynamic_preset')
-                  : item.presetSource
-                    ? t('export.remote_set_builtin_format', { format: item.format })
-                    : item.format
-                return {
-                  id: item.id,
-                  label: item.name,
-                  description: compatibilityMode === 'converted'
-                    ? t('export.remote_set_converted_desc', { label: formatLabel, format: form.format })
+        {modal.error != null && <ErrorNotice error={modal.error} className={pageStyles.errorBanner} />}
+        <Input
+          label={t('export.name_optional')}
+          value={modal.form.name}
+          onChange={e => modal.setField('name', e.target.value)}
+          placeholder={t('export.name_placeholder')}
+        />
+        <SelectField
+          id="export-profile-format"
+          label={t('export.format')}
+          value={modal.form.format}
+          onChange={e => handleFormatChange(e.target.value as ExportFormat)}
+          options={EXPORT_FORMAT_OPTIONS}
+          hint={
+            <span className={styles.formatCapabilityHint}>
+              {selectedFormatCapabilities.outputKind === 'node-subscription'
+                ? t('export.format_node_subscription_capability_hint', { protocols: selectedFormatCapabilities.nodeProtocols.join(', ') })
+                : t('export.format_full_config_capability_hint', {
+                    protocols: selectedFormatCapabilities.nodeProtocols.join(', '),
+                    dnsCapability: t('export.dns_capability_unified'),
+                  })}
+            </span>
+          }
+        />
+        <SelectField
+          id="export-profile-conversion-policy"
+          label={t('export.conversion_policy')}
+          value={modal.form.ruleSetConversionPolicy}
+          onChange={e => modal.setField('ruleSetConversionPolicy', e.target.value as ExportForm['ruleSetConversionPolicy'])}
+          options={[
+            { value: 'inherit', label: t('export.conversion_policy_inherit') },
+            { value: 'compatible', label: t('settings.rule_set_conversion_compatible') },
+            { value: 'strict', label: t('settings.rule_set_conversion_strict') },
+          ]}
+          hint={
+            <span className={styles.formatCapabilityHint}>
+              {modal.form.ruleSetConversionPolicy === 'inherit' && globalRuleSetConversionPolicy
+                ? t('export.conversion_policy_hint_inherit_effective', {
+                    policy: t(`settings.rule_set_conversion_${globalRuleSetConversionPolicy}`),
+                  })
+                : t(`export.conversion_policy_hint_${modal.form.ruleSetConversionPolicy}`)}
+            </span>
+          }
+        />
+        <CheckboxField
+          label={t('export.enable_config')}
+          checked={modal.form.enabled}
+          onChange={e => modal.setField('enabled', e.target.checked)}
+        />
+        <AdvancedDetails summary={t('export.advanced_scope')} className={styles.advancedSummary}>
+          <MultiSelect
+            label={t('export.scope_collections')}
+            emptyText={t('export.scope_collections_all')}
+            clearLabel={t('export.scope_reset_all')}
+            noOptionsText={t('common.empty')}
+            options={collections.map(item => ({ id: item.id, label: item.name }))}
+            value={modal.form.includeCollectionIds}
+            onChange={ids => modal.setField('includeCollectionIds', ids)}
+          />
+          <MultiSelect
+            label={t('export.scope_groups')}
+            emptyText={t('export.scope_groups_all')}
+            clearLabel={t('export.scope_reset_all')}
+            noOptionsText={t('common.empty')}
+            options={groups.map(item => ({ id: item.id, label: item.name }))}
+            value={modal.form.includeGroupIds}
+            onChange={ids => modal.setField('includeGroupIds', ids)}
+          />
+          <MultiSelect
+            label={t('export.scope_rules')}
+            emptyText={t('export.scope_rules_all')}
+            clearLabel={t('export.scope_reset_all')}
+            noOptionsText={t('common.empty')}
+            options={rules.map(item => ({ id: item.id, label: `${item.type}, ${item.payload}` }))}
+            value={modal.form.includeRuleIds}
+            onChange={ids => modal.setField('includeRuleIds', ids)}
+          />
+          <MultiSelect
+            label={t('export.scope_remote_sets')}
+            emptyText={t('export.scope_remote_sets_all')}
+            clearLabel={t('export.scope_reset_all')}
+            noOptionsText={t('common.empty')}
+            hint={`${t('export.compatible_remote_sets_hint', {
+              format: modal.form.format,
+              formats: describeCompatibleRuleSetFormats(modal.form.format, t),
+            })} ${t('export.auto_conversion_hint')}`}
+            options={remoteSets.map(item => {
+              const compatibilityMode = getRemoteRuleSetCompatibilityMode(modal.form.format, item)
+              const compatible = compatibilityMode !== 'unsupported'
+              const formatLabel = item.presetSource === 'quixotic'
+                ? t('export.remote_set_dynamic_preset')
+                : item.presetSource
+                  ? t('export.remote_set_builtin_format', { format: item.format })
+                  : item.format
+              return {
+                id: item.id,
+                label: item.name,
+                description: t(
+                  compatibilityMode === 'converted'
+                    ? 'export.remote_set_converted_desc'
                     : compatible
-                    ? t('export.remote_set_compatible_desc', { label: formatLabel, format: form.format })
-                    : t('export.remote_set_incompatible_desc', { label: formatLabel, format: form.format }),
-                  disabled: !compatible,
-                }
-              })}
-              value={form.includeRemoteSetIds}
-              onChange={includeRemoteSetIds => setForm(f => ({ ...f, includeRemoteSetIds }))}
-            />
-          </div>
-        </details>
-      </Modal>
+                      ? 'export.remote_set_compatible_desc'
+                      : 'export.remote_set_incompatible_desc',
+                  { label: formatLabel, format: modal.form.format },
+                ),
+                disabled: !compatible,
+              }
+            })}
+            value={modal.form.includeRemoteSetIds}
+            onChange={ids => modal.setField('includeRemoteSetIds', ids)}
+          />
+        </AdvancedDetails>
+      </FormModal>
+
       <SubscriptionQrModal subscription={subscriptionQr} onClose={() => setSubscriptionQr(null)} />
       <Modal
         open={Boolean(previewModal)}
-        onOpenChange={open => {
-          if (!open) setPreviewModal(null)
-        }}
+        onOpenChange={open => { if (!open) setPreviewModal(null) }}
         title={previewModal?.title ?? ''}
         size="lg"
       >
@@ -774,8 +634,46 @@ export function Export() {
   )
 }
 
-function isDefaultExportConfig(config: ExportConfig): boolean {
-  return isWorkspaceEntityId(config.id, DEFAULT_EXPORT_CONFIG_ID)
+function SubscriptionUrlActions({
+  enabled,
+  importLink,
+  copied,
+  onCopy,
+  onShowQr,
+}: {
+  enabled: boolean
+  importLink: ClientImportLink | null
+  copied: boolean
+  onCopy: () => void
+  onShowQr: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {importLink && (enabled ? (
+        <a
+          className={styles.importLink}
+          href={importLink.url}
+          aria-label={t('export.import_to_app', { app: importLink.appName })}
+        >
+          {t('export.one_click_import')}
+        </a>
+      ) : (
+        <span className={`${styles.importLink} ${styles.importLinkDisabled}`} aria-disabled="true">
+          {t('export.one_click_import')}
+        </span>
+      ))}
+      <IconActionButton
+        action={copied ? 'copied' : 'copy'}
+        aria-label={copied ? t('common.copied') : t('export.copy_url')}
+        disabled={!enabled}
+        onClick={onCopy}
+      />
+      <Button variant="ghost" size="sm" disabled={!enabled} onClick={onShowQr}>
+        {t('export.scan_to_add')}
+      </Button>
+    </>
+  )
 }
 
 function QuickExportMoreMenu({
@@ -788,7 +686,6 @@ function QuickExportMoreMenu({
   onDownload: () => void
 }) {
   const { t } = useTranslation()
-
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger className={styles.moreTrigger} disabled={disabled}>
@@ -829,22 +726,13 @@ type PreviewModalState =
     }
   | { key: string; title: string; format: ExportFormat; configId?: string; status: 'error'; error: string }
 
-function PreviewModalContent({
-  preview,
-  onRefresh,
-}: {
-  preview: PreviewModalState
-  onRefresh: () => void
-}) {
+function PreviewModalContent({ preview, onRefresh }: { preview: PreviewModalState; onRefresh: () => void }) {
   const { t } = useTranslation()
-  const [copied, setCopied] = useState(false)
-  const [copyError, setCopyError] = useState<unknown | null>(null)
+  const { isCopied, copyFailed, copy } = useCopyWithFeedback()
   const [highlighted, setHighlighted] = useState<{ key: string; html: string | null } | null>(null)
-  const highlightKey = preview.status === 'ready'
-    ? `${preview.format}\u0000${preview.content}`
-    : ''
+  const highlightKey = preview.status === 'ready' ? `${preview.format}\u0000${preview.content}` : ''
   const lineCount = useMemo(
-    () => preview.status === 'ready' ? countContentLines(preview.content) : 0,
+    () => (preview.status === 'ready' ? countContentLines(preview.content) : 0),
     [preview],
   )
 
@@ -852,38 +740,14 @@ function PreviewModalContent({
     if (preview.status !== 'ready') return
     let active = true
     void highlightExportContent(preview.content, preview.format)
-      .then(html => {
-        if (active) setHighlighted({ key: highlightKey, html })
-      })
-      .catch(() => {
-        if (active) setHighlighted({ key: highlightKey, html: null })
-      })
-    return () => {
-      active = false
-    }
+      .then(html => { if (active) setHighlighted({ key: highlightKey, html }) })
+      .catch(() => { if (active) setHighlighted({ key: highlightKey, html: null }) })
+    return () => { active = false }
   }, [highlightKey, preview])
-
-  const handleCopy = async () => {
-    if (
-      preview.status !== 'ready'
-      || !preview.readiness.ready
-      || preview.refreshing
-      || preview.refreshError
-    ) return
-    setCopyError(null)
-    try {
-      await writeClipboardText(preview.content)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      setCopyError(new Error(t('common.clipboard_copy_failed')))
-    }
-  }
 
   if (preview.status === 'loading') {
     return <div className={styles.previewModalEmpty}>{t('preview.generating')}</div>
   }
-
   if (preview.status === 'error') {
     return (
       <div className={`${styles.validation} ${styles.validationBlocked}`}>
@@ -896,6 +760,7 @@ function PreviewModalContent({
   const summary = summarizeExportWarnings(preview.warnings)
   const canUsePreview = preview.readiness.ready && !preview.refreshing && !preview.refreshError
   const diagnosticWarnings = preview.warnings.filter(warning => !warning.transformation)
+  const copied = isCopied()
 
   return (
     <>
@@ -916,17 +781,13 @@ function PreviewModalContent({
             action={copied ? 'copied' : 'copy'}
             aria-label={copied ? t('common.copied') : t('common.copy')}
             disabled={!canUsePreview}
-            onClick={() => void handleCopy()}
+            onClick={() => canUsePreview && void copy(preview.content)}
           />
         </div>
       </div>
       {(preview.refreshError || !preview.readiness.ready) && (
         <div className={`${styles.validation} ${styles.validationBlocked}`}>
-          <strong>
-            {preview.refreshError
-              ? t('preview.stale_title')
-              : t('export.validation_blocked')}
-          </strong>
+          <strong>{t(preview.refreshError ? 'preview.stale_title' : 'export.validation_blocked')}</strong>
           <span>
             {preview.refreshError
               ? t('preview.stale_after_refresh_error')
@@ -935,7 +796,7 @@ function PreviewModalContent({
         </div>
       )}
       {preview.refreshError && <ErrorNotice error={new Error(preview.refreshError)} />}
-      {copyError != null && <ErrorNotice error={copyError} />}
+      {copyFailed && <ErrorNotice error={new Error(t('common.clipboard_copy_failed'))} />}
       <TransformationReport warnings={preview.warnings} />
       {diagnosticWarnings.length > 0 && (
         <div className={styles.validationWarnings}>
@@ -946,79 +807,10 @@ function PreviewModalContent({
       )}
       <div className={styles.previewModalCode}>
         {highlighted?.key === highlightKey && highlighted.html
-          ? (
-              <div
-                className={styles.previewModalSyntax}
-                dangerouslySetInnerHTML={{ __html: highlighted.html }}
-              />
-            )
+          ? <div className={styles.previewModalSyntax} dangerouslySetInnerHTML={{ __html: highlighted.html }} />
           : <pre>{preview.content}</pre>}
       </div>
     </>
-  )
-}
-
-interface MultiSelectOption {
-  id: string
-  label: string
-  description?: string
-  disabled?: boolean
-}
-
-interface MultiSelectProps {
-  label: string
-  emptyText: string
-  hint?: string
-  options: MultiSelectOption[]
-  value: string[]
-  onChange: (value: string[]) => void
-}
-
-function MultiSelect({ label, emptyText, hint, options, value, onChange }: MultiSelectProps) {
-  const { t } = useTranslation()
-  const selected = new Set(value)
-  const toggle = (option: MultiSelectOption) => {
-    if (option.disabled) return
-    const id = option.id
-    onChange(selected.has(id) ? value.filter(item => item !== id) : [...value, id])
-  }
-
-  return (
-    <div className={styles.selector}>
-      <div className={styles.selectorHeader}>
-        <span className={styles.selectLabel}>{label}</span>
-        {value.length > 0 && (
-          <button className={styles.clearButton} type="button" onClick={() => onChange([])}>
-            {t('export.scope_reset_all')}
-          </button>
-        )}
-      </div>
-      {hint && <div className={styles.selectorHint}>{hint}</div>}
-      {options.length === 0 ? (
-        <div className={styles.selectorEmpty}>{t('common.empty')}</div>
-      ) : (
-        <div className={styles.optionList}>
-          <label className={styles.optionItem}>
-            <input type="checkbox" checked={value.length === 0} onChange={() => onChange([])} />
-            <span>{emptyText}</span>
-          </label>
-          {options.map(option => (
-            <label key={option.id} className={`${styles.optionItem} ${option.disabled ? styles.optionDisabled : ''}`}>
-              <input
-                type="checkbox"
-                checked={selected.has(option.id)}
-                disabled={option.disabled}
-                onChange={() => toggle(option)}
-              />
-              <span className={styles.optionContent}>
-                <span className={styles.optionLabel}>{option.label}</span>
-                {option.description && <span className={styles.optionDescription}>{option.description}</span>}
-              </span>
-            </label>
-          ))}
-        </div>
-      )}
-    </div>
   )
 }
 

@@ -1,9 +1,4 @@
-// ============================================================
-// Proxy Protocol Types
-// ============================================================
-
 export {
-  GENERATED_PROTOCOL_SCHEMA_METADATA,
   MAINSTREAM_PROXY_PROTOCOLS,
   MIHOMO_TYPE_TO_PROTOCOL,
   PROXY_PROTOCOL_REGISTRY,
@@ -13,73 +8,22 @@ export {
 } from './protocols';
 export type {
   MainstreamProxyProtocol,
-  MihomoNativeProxy,
-  NativeProxyConfig,
-  NodeConfigSourceFormat,
   ProtocolFieldDefinition,
   ProtocolFieldOption,
   ProtocolFieldType,
   ProxyProtocol,
-  SingboxNativeOutbound,
 } from './protocols';
-import type { NativeProxyConfig, ProxyProtocol } from './protocols';
+import type { ProxyProtocol } from './protocols';
 
-export type SourceFormat =
-  | 'clash'
-  | 'mihomo'
-  | 'singbox'
-  | 'base64'
-  | 'surge'
-  | 'loon'
-  | 'quantumultx'
-  | 'shadowrocket'
-  | 'raw'
-  | 'auto';
-
+export type SourceFormat = 'clash' | 'mihomo' | 'singbox' | 'base64' | 'surge' | 'loon' | 'quantumultx' | 'shadowrocket' | 'raw' | 'auto';
 export type SourceType = 'url' | 'manual' | 'file' | 'clipboard';
-
-export type ExportFormat =
-  | 'mihomo'
-  | 'singbox'
-  | 'loon'
-  | 'surge'
-  | 'shadowrocket'
-  | 'quantumultx'
-  | 'stash'
-  | 'egern'
-  | 'nodes_base64'
-  | 'nodes_raw';
-
-export type GroupType =
-  | 'select'
-  | 'url-test'
-  | 'fallback'
-  | 'load-balance'
-  | 'direct'
-  | 'reject';
-
+export type ExportFormat = 'mihomo' | 'singbox' | 'loon' | 'surge' | 'shadowrocket' | 'quantumultx' | 'stash' | 'egern' | 'nodes_base64' | 'nodes_raw';
+export type GroupType = 'select' | 'url-test' | 'fallback' | 'load-balance' | 'direct' | 'reject';
 export type RuleType =
-  | 'DOMAIN'
-  | 'DOMAIN-SUFFIX'
-  | 'DOMAIN-KEYWORD'
-  | 'DOMAIN-REGEX'
-  | 'IP-CIDR'
-  | 'IP-CIDR6'
-  | 'IP-ASN'
-  | 'GEOIP'
-  | 'GEOSITE'
-  | 'PROCESS-NAME'
-  | 'PROCESS-PATH'
-  | 'PORT'
-  | 'SRC-PORT'
-  | 'SRC-IP-CIDR'
-  | 'PROTOCOL'
-  | 'NETWORK'
-  | 'IN-TYPE'
-  | 'RULE-SET'
-  | 'SCRIPT'
-  | 'MATCH';
-
+  | 'DOMAIN' | 'DOMAIN-SUFFIX' | 'DOMAIN-KEYWORD' | 'DOMAIN-REGEX'
+  | 'IP-CIDR' | 'IP-CIDR6' | 'IP-ASN' | 'GEOIP' | 'GEOSITE'
+  | 'PROCESS-NAME' | 'PROCESS-PATH' | 'PORT' | 'SRC-PORT' | 'SRC-IP-CIDR'
+  | 'PROTOCOL' | 'NETWORK' | 'IN-TYPE' | 'RULE-SET' | 'SCRIPT' | 'MATCH';
 export type CompatibilityLevel = 'full' | 'partial' | 'convert' | 'unsupported';
 
 // ============================================================
@@ -156,22 +100,14 @@ export interface ProxyNode {
   enabled: boolean;
   tags: string[];
   notes?: string;
-  rawConfig: Record<string, unknown> & Partial<NativeProxyConfig>;
+  rawConfig: Record<string, unknown>;
   parsedConfig: NormalizedProxyConfig;
   isManual: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
-export type FilterOperator =
-  | 'contains'
-  | 'not_contains'
-  | 'regex'
-  | 'not_regex'
-  | 'equals'
-  | 'not_equals'
-  | 'in'
-  | 'not_in';
+export type FilterOperator = 'contains' | 'not_contains' | 'regex' | 'not_regex' | 'equals' | 'not_equals' | 'in' | 'not_in';
 
 export interface NodeFilter {
   id: string;
@@ -192,12 +128,7 @@ export interface NodeRename {
 
 export type DedupStrategy = 'name' | 'server_port' | 'protocol_server_port' | 'full_config';
 
-export type SortStrategy =
-  | 'country'
-  | 'name'
-  | 'source'
-  | 'protocol'
-  | 'manual';
+export type SortStrategy = 'country' | 'name' | 'source' | 'protocol' | 'manual';
 
 export interface NodeCollection {
   id: string;
@@ -260,18 +191,7 @@ export interface ProxyRule {
   updatedAt: string;
 }
 
-export type RuleSetFormat =
-  | 'mrs'
-  | 'clash'
-  | 'mihomo'
-  | 'singbox'
-  | 'surge'
-  | 'loon'
-  | 'shadowrocket'
-  | 'quantumultx'
-  | 'egern'
-  | 'stash'
-  | 'text';
+export type RuleSetFormat = 'mrs' | 'clash' | 'mihomo' | 'singbox' | 'surge' | 'loon' | 'shadowrocket' | 'quantumultx' | 'egern' | 'stash' | 'text';
 
 export type RuleSetBehavior = 'domain' | 'ipcidr' | 'classical';
 
@@ -378,15 +298,7 @@ export interface ExportConfig {
 export type Language = 'zh' | 'en';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type UnmatchedTrafficPolicy = 'proxy' | 'direct';
-export type RoutingPolicyScenarioId =
-  | 'ai-development'
-  | 'streaming'
-  | 'communication'
-  | 'gaming'
-  | 'finance'
-  | 'brokerage'
-  | 'diagnostics'
-  | 'platform';
+export type RoutingPolicyScenarioId = 'ai-development' | 'streaming' | 'communication' | 'gaming' | 'finance' | 'brokerage' | 'diagnostics' | 'platform';
 export interface ExportDnsPolicy {
   additionalRealIpDomains: string[];
 }
@@ -421,13 +333,6 @@ export type AppSettingsPatch = Partial<Omit<AppSettings, 'routingOutletPreferenc
 // ============================================================
 // API Request/Response Types
 // ============================================================
-
-export interface ApiResponse<T> {
-  success: boolean;
-  data?: T;
-  error?: string;
-  message?: string;
-}
 
 export interface PaginatedResponse<T> {
   items: T[];
@@ -645,26 +550,16 @@ export interface CompatibilityTransformation {
 }
 
 export type CompatibilityWarningRemediation =
-  | { target: 'sources'; id?: string }
-  | { target: 'nodes'; id?: string }
-  | { target: 'collections'; id?: string }
-  | { target: 'groups'; id?: string }
-  | { target: 'rules'; id?: string }
+  | { target: 'sources' | 'nodes' | 'collections' | 'groups' | 'rules' | 'export'; id?: string }
   | {
       target: 'remote-rule-sets';
       id?: string;
       /** Open the native-source editor for this exact export target. */
       sourceOverrideTarget?: RemoteRuleSetSourceOverrideTarget;
     }
-  | { target: 'export'; id?: string }
   | { target: 'settings'; section: 'dns' | 'rule-set-conversion' };
 
-export type ResourceDependencyType =
-  | 'policy-group'
-  | 'rule'
-  | 'remote-rule-set'
-  | 'export-profile'
-  | 'routing-outlet-preference';
+export type ResourceDependencyType = 'policy-group' | 'rule' | 'remote-rule-set' | 'export-profile' | 'routing-outlet-preference';
 
 export interface ResourceDependency {
   type: ResourceDependencyType;

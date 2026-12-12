@@ -1,15 +1,16 @@
 import type { ExportFormat } from '@uni-conf/types'
-import { normalizeDnsRealIpDomainList } from '@uni-conf/shared'
+import { isPlainRecord, normalizeDnsRealIpDomainList } from '@uni-conf/shared'
 import {
   MANAGED_REAL_IP_DOMAINS,
   QUIXOTIC_FAKE_IP_FILTER_TEXT_URL,
   parseManagedRealIpDomainList,
 } from '../generators/dns-policy'
-import { safeRemoteFetch } from './safe-remote-fetch'
+import { readResponseTextLimited, safeRemoteFetch } from './safe-remote-fetch'
 
 const CACHE_KEY = 'dns-resources:quixotic-fake-ip-filter:v2'
 const MAX_RESPONSE_BYTES = 256 * 1024
 const MANAGED_DNS_RESOURCE_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000
+const INLINE_REAL_IP_FORMATS = new Set<ExportFormat>(['stash', 'loon', 'surge', 'shadowrocket', 'quantumultx', 'egern'])
 
 interface CachedFakeIpFilter {
   domains: string[]
@@ -27,14 +28,7 @@ export async function getManagedRealIpDomains(kv?: KVNamespace): Promise<string[
 }
 
 export function exportNeedsInlineManagedRealIpDomains(format: ExportFormat): boolean {
-  return (
-    format === 'stash' ||
-    format === 'loon' ||
-    format === 'surge' ||
-    format === 'shadowrocket' ||
-    format === 'quantumultx' ||
-    format === 'egern'
-  )
+  return INLINE_REAL_IP_FORMATS.has(format)
 }
 
 export async function refreshManagedDnsResources(
@@ -50,23 +44,14 @@ export async function refreshManagedDnsResources(
   if (!response.ok) {
     throw new Error(`Quixotic fake-ip-filter returned HTTP ${response.status}`)
   }
-  const declaredLength = Number(response.headers.get('content-length') ?? 0)
-  if (declaredLength > MAX_RESPONSE_BYTES) {
-    throw new Error('Quixotic fake-ip-filter exceeds the size limit')
-  }
-  const content = await response.text()
-  if (new TextEncoder().encode(content).byteLength > MAX_RESPONSE_BYTES) {
-    throw new Error('Quixotic fake-ip-filter exceeds the size limit')
-  }
+  const content = await readResponseTextLimited(
+    response,
+    MAX_RESPONSE_BYTES,
+    'Quixotic fake-ip-filter exceeds the size limit',
+  )
   const domains = parseManagedRealIpDomainList(content)
-  if (domains.length === 0) {
-    throw new Error('Quixotic fake-ip-filter is empty')
-  }
-  const cached: CachedFakeIpFilter = {
-    domains,
-    updatedAt: new Date().toISOString(),
-  }
-  await kv.put(CACHE_KEY, JSON.stringify(cached))
+  if (domains.length === 0) throw new Error('Quixotic fake-ip-filter is empty')
+  await kv.put(CACHE_KEY, JSON.stringify({ domains, updatedAt: new Date().toISOString() }))
   return domains.length
 }
 
@@ -78,8 +63,8 @@ export async function refreshManagedDnsResourcesIfDue(
   try {
     const cached = await kv.get<CachedFakeIpFilter>(CACHE_KEY, 'json')
     if (
-      isCachedFakeIpFilter(cached) &&
-      nowMs - Date.parse(cached.updatedAt) < MANAGED_DNS_RESOURCE_REFRESH_INTERVAL_MS
+      isCachedFakeIpFilter(cached)
+      && nowMs - Date.parse(cached.updatedAt) < MANAGED_DNS_RESOURCE_REFRESH_INTERVAL_MS
     ) {
       return null
     }
@@ -90,12 +75,11 @@ export async function refreshManagedDnsResourcesIfDue(
 }
 
 function isCachedFakeIpFilter(value: unknown): value is CachedFakeIpFilter {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<CachedFakeIpFilter>
   return (
-    typeof candidate.updatedAt === 'string' &&
-    Array.isArray(candidate.domains) &&
-    candidate.domains.length > 0 &&
-    normalizeDnsRealIpDomainList(candidate.domains) !== undefined
+    isPlainRecord(value)
+    && typeof value.updatedAt === 'string'
+    && Array.isArray(value.domains)
+    && value.domains.length > 0
+    && normalizeDnsRealIpDomainList(value.domains) !== undefined
   )
 }

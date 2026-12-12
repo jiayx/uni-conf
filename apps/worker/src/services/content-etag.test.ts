@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildContentEtag, requestMatchesEtag } from './content-etag'
+import { buildContentEtag, requestMatchesEtag } from './crypto-utils'
 
 describe('content ETags', () => {
   it('is deterministic and changes with generated content', async () => {

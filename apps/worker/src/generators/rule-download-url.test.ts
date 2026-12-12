@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ruleDownloadUrl } from './rule-download-url'
+import { ruleDownloadUrl } from './common'
 
 const cdn = 'https://testingcf.jsdelivr.net/gh/owner/repo@main/path/rules.list'
 

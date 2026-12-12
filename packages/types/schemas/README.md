@@ -10,8 +10,8 @@ sing-box schema -o packages/types/schemas/sing-box.json
 
 Release: https://github.com/SagerNet/sing-box/releases/tag/v1.14.0
 
-After replacing the schema, run `pnpm --filter @uni-conf/types generate:protocols`
-to regenerate native outbound types and protocol field metadata. Export validation
+After replacing the schema, run `pnpm --filter @uni-conf/types check:protocols`
+to verify protocol registry consistency against the schema. Export validation
 uses this same checked-in schema so it does not depend on network access or a
 changing documentation schema. Generated configs declare the official editor
 schema URL and use explicit HTTP clients for remote rule-set downloads.

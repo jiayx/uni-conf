@@ -1,4 +1,5 @@
 import { load as parseYAML } from 'js-yaml'
+import { isPlainRecord } from '@uni-conf/shared'
 import type {
   RuleSetBehavior,
   SourceFormat,
@@ -160,8 +161,4 @@ function resolveProviderUrl(value: string, baseUrl?: string): string | null {
   } catch {
     return null
   }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }

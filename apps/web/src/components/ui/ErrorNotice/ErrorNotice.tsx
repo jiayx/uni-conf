@@ -1,10 +1,9 @@
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { ApiError } from '@/lib/api'
 import { remediationAction } from '@/core/export/compatibility-remediation'
-import { writeClipboardText } from '@/core/clipboard/write-text'
+import { useCopyWithFeedback } from '@/core/hooks/useCopyWithFeedback'
 import styles from './ErrorNotice.module.css'
 
 interface ErrorNoticeProps {
@@ -15,8 +14,7 @@ interface ErrorNoticeProps {
 
 export function ErrorNotice({ error, className = '', title }: ErrorNoticeProps) {
   const { t } = useTranslation()
-  const [copied, setCopied] = useState(false)
-  const [copyFailed, setCopyFailed] = useState(false)
+  const { isCopied, copyFailed, copy } = useCopyWithFeedback()
   const message = typeof error === 'string'
     ? error
     : error instanceof Error
@@ -28,18 +26,7 @@ export function ErrorNotice({ error, className = '', title }: ErrorNoticeProps) 
   const dependencies = error instanceof ApiError && error.details?.dependencies?.length
     ? error.details.dependencies
     : []
-
-  const copyDiagnostic = async () => {
-    if (!diagnostic) return
-    setCopyFailed(false)
-    try {
-      await writeClipboardText(diagnostic)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      setCopyFailed(true)
-    }
-  }
+  const copied = isCopied()
 
   return (
     <div className={`${styles.notice} ${className}`} role="alert">
@@ -73,7 +60,7 @@ export function ErrorNotice({ error, className = '', title }: ErrorNoticeProps) 
             action={copied ? 'copied' : 'copy'}
             aria-label={copied ? t('common.copied') : t('common.copy_diagnostic')}
             type="button"
-            onClick={() => void copyDiagnostic()}
+            onClick={() => void copy(diagnostic)}
           />
           {copyFailed && <span className={styles.copyFailed}>{t('common.clipboard_copy_failed')}</span>}
         </div>

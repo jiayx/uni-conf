@@ -1,5 +1,3 @@
-.page { display: flex; flex-direction: column; gap: 1.5rem; animation: fadeIn var(--transition-normal) ease; }
-
 .statsGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
@@ -22,7 +20,6 @@
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 .statCard {
   display: flex;
@@ -47,7 +44,6 @@
 .statValue { font-size: 2rem; font-weight: 700; color: var(--color-text-primary); line-height: 1.2; max-width: 100%; overflow-wrap: anywhere; }
 .wide .statValue { font-size: 1rem; }
 .statLabel { font-size: 0.8125rem; color: var(--color-text-secondary); }
-.error { padding: 0.75rem 1rem; background: var(--color-error-subtle); color: var(--color-error); border-radius: var(--radius-md); font-size: 0.875rem; }
 .attentionCenter { display: grid; gap: 0.875rem; }
 .attentionHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .attentionDescription { margin: 0; color: var(--color-text-secondary); font-size: 0.8125rem; line-height: 1.45; }

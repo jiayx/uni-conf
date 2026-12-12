@@ -8,7 +8,6 @@
     ".": "./src/index.ts",
     "./conversion": "./src/conversion.ts",
     "./detect": "./src/detect.ts",
-    "./inspection": "./src/inspection.ts",
     "./rule-compatibility": "./src/rule-compatibility.ts",
     "./codecs/mihomo-mrs": "./src/codecs/mihomo-mrs.ts",
     "./codecs/singbox-srs": "./src/codecs/singbox-srs.ts"

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ProxyRule } from '@uni-conf/types'
 import { api } from '@/lib/api'
+import { applyBatchEnabled, removeById, replaceById, runFetch, sortByOrder } from './crud'
 
 interface RulesState {
   rules: ProxyRule[]
@@ -19,49 +20,28 @@ export const useRulesStore = create<RulesState>((set) => ({
   rules: [],
   loading: false,
   error: null,
-
-  fetchRules: async () => {
-    set({ loading: true, error: null })
-    try {
-      const rules = await api.rules.list()
-      set({ rules: rules.sort((a, b) => a.order - b.order), loading: false })
-    } catch (e) {
-      set({ error: (e as Error).message, loading: false })
-    }
-  },
-
+  fetchRules: () => runFetch(set, 'rules', async () => sortByOrder(await api.rules.list()), e => (e as Error).message),
   addRule: async (data) => {
     const rule = await api.rules.create(data)
-    set(s => ({ rules: [...s.rules, rule].sort((a, b) => a.order - b.order) }))
+    set(s => ({ rules: sortByOrder([...s.rules, rule]) }))
   },
-
   updateRule: async (id, data) => {
     const updated = await api.rules.update(id, data)
-    set(s => ({ rules: s.rules.map(r => (r.id === id ? updated : r)) }))
+    set(s => ({ rules: replaceById(s.rules, id, updated) }))
   },
-
   setRulesEnabled: async (ids, enabled) => {
     const result = await api.rules.setEnabled(ids, enabled)
-    const updatedIds = new Set(result.ids)
-    set(s => ({
-      rules: s.rules.map(rule => updatedIds.has(rule.id) ? { ...rule, enabled: result.enabled } : rule),
-    }))
+    set(s => ({ rules: applyBatchEnabled(s.rules, result) }))
   },
-
   deleteRule: async (id) => {
     await api.rules.remove(id)
-    set(s => ({ rules: s.rules.filter(r => r.id !== id) }))
+    set(s => ({ rules: removeById(s.rules, id) }))
   },
-
   reorderRules: async (orderedIds) => {
-    const rules = await api.rules.reorder(orderedIds)
-    set({ rules: [...rules].sort((a, b) => a.order - b.order) })
+    set({ rules: sortByOrder(await api.rules.reorder(orderedIds)) })
   },
-
   batchAddRules: async (data) => {
     const rules = await api.rules.batchCreate(data)
-    set(s => ({
-      rules: [...s.rules, ...rules].sort((a, b) => a.order - b.order),
-    }))
+    set(s => ({ rules: sortByOrder([...s.rules, ...rules]) }))
   },
 }))

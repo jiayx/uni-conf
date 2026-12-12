@@ -2,74 +2,66 @@ import { Hono } from 'hono'
 import type { Env } from '../types'
 import { mapRemoteRuleSet, newId, now } from '../db/helpers'
 import type { RemoteRuleSet, RemoteRuleSetSourceOverrides, RuleSetBehavior, RuleSetFormat } from '@uni-conf/types'
-import {
-  FULL_CONFIG_EXPORT_FORMATS,
-  isFullConfigExportFormat,
-  isRuleSetFormat,
-} from '@uni-conf/shared'
+import { FULL_CONFIG_EXPORT_FORMATS, isFullConfigExportFormat, isPlainRecord, isRuleSetFormat } from '@uni-conf/shared'
 import { DEFAULT_RULE_TARGET_GROUP_ID, isEnabledTargetGroup, listEnabledTargetGroupIds } from '../services/group-targets'
 import { ensureZeroSetupDefaults } from '../services/zero-setup'
-import { isSafeRemoteHttpUrl } from '../services/safe-remote-fetch'
-import { validateOptionalBooleanFields } from '../services/request-validation'
+import {
+  normalizeHttpUrl,
+  normalizeInteger,
+  normalizeNullableText,
+  normalizeOptionalText,
+  normalizePositiveInteger,
+  validateOptionalBooleanFields,
+} from '../services/request-validation'
 import { listSourceRemoteRuleSets } from '../services/source-rule-sets'
 import { requestWorkspaceId, workspaceEntityId } from '../services/workspaces'
 
 const app = new Hono<{ Bindings: Env }>()
 
+const INSERT_SQL = `INSERT INTO remote_rule_sets
+  (id, name, url, format, behavior, preset_source, preset_id, source_overrides, source_id, source_rule_set_key, source_missing, target_group_id, update_interval, enabled, sort_order, last_updated, notes, created_at, updated_at, workspace_id)
+ VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+function prepareRemoteRuleSetInsert(
+  db: D1Database,
+  id: string,
+  input: CreateRemoteRuleSetInput,
+  ts: string,
+  workspaceId: string,
+) {
+  return db.prepare(INSERT_SQL).bind(
+    id, input.name, input.url, input.format, input.behavior,
+    JSON.stringify(input.sourceOverrides), input.sourceId ?? null, input.sourceRuleSetKey ?? null,
+    input.targetGroupId, input.updateInterval, input.enabled ? 1 : 0, input.sortOrder,
+    input.lastUpdated ?? null, input.notes ?? null, ts, ts, workspaceId,
+  )
+}
+
 app.get('/', async (c) => {
-  const workspaceId = requestWorkspaceId(c)
   const { results } = await c.env.DB.prepare(
-    'SELECT * FROM remote_rule_sets WHERE workspace_id = ? ORDER BY sort_order ASC, created_at ASC'
-  ).bind(workspaceId).all<Record<string, unknown>>()
+    'SELECT * FROM remote_rule_sets WHERE workspace_id = ? ORDER BY sort_order ASC, created_at ASC',
+  ).bind(requestWorkspaceId(c)).all<Record<string, unknown>>()
   return c.json({ success: true, data: results.map(mapRemoteRuleSet) })
 })
 
 app.post('/', async (c) => {
   const workspaceId = requestWorkspaceId(c)
-  const body = await c.req.json<Partial<RemoteRuleSet>>()
-  const validation = validateRemoteRuleSetWrite(body, { create: true })
-  if (!validation.valid) {
-    return c.json({ success: false, error: validation.error }, 400)
-  }
-  let createInput = scopeDefaultTarget(requireCreateRemoteRuleSet(validation), workspaceId)
+  const validation = validateRemoteRuleSetWrite(await c.req.json<Partial<RemoteRuleSet>>(), { create: true })
+  if (!validation.valid) return c.json({ success: false, error: validation.error }, 400)
   const ts = now()
   await ensureZeroSetupDefaults(c.env.DB, ts, workspaceId)
-  const resolvedInput = await resolveLinkedSourceRuleSet(c.env.DB, createInput, workspaceId)
-  if (!resolvedInput) return c.json({ success: false, error: 'subscription source rule set is missing or unsupported' }, 400)
-  createInput = resolvedInput
+  const createInput = await resolveLinkedSourceRuleSet(
+    c.env.DB,
+    scopeDefaultTarget(validation as CreateRemoteRuleSetInput, workspaceId),
+    workspaceId,
+  )
+  if (!createInput) return c.json({ success: false, error: 'subscription source rule set is missing or unsupported' }, 400)
   if (!(await isEnabledTargetGroup(c.env.DB, createInput.targetGroupId, workspaceId))) {
     return c.json({ success: false, error: 'target group is disabled or missing' }, 400)
   }
 
   const id = newId()
-  await c.env.DB.prepare(
-    `INSERT INTO remote_rule_sets
-      (id, name, url, format, behavior, preset_source, preset_id, source_overrides, source_id, source_rule_set_key, source_missing, target_group_id, update_interval, enabled, sort_order, last_updated, notes, created_at, updated_at, workspace_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      createInput.name,
-      createInput.url,
-      createInput.format,
-      createInput.behavior,
-      null,
-      null,
-      JSON.stringify(createInput.sourceOverrides),
-      createInput.sourceId ?? null,
-      createInput.sourceRuleSetKey ?? null,
-      createInput.targetGroupId,
-      createInput.updateInterval,
-      createInput.enabled ? 1 : 0,
-      createInput.sortOrder,
-      createInput.lastUpdated ?? null,
-      createInput.notes ?? null,
-      ts,
-      ts,
-      workspaceId
-    )
-    .run()
-
+  await prepareRemoteRuleSetInsert(c.env.DB, id, createInput, ts, workspaceId).run()
   const row = await c.env.DB.prepare('SELECT * FROM remote_rule_sets WHERE id = ? AND workspace_id = ?')
     .bind(id, workspaceId)
     .first<Record<string, unknown>>()
@@ -80,80 +72,45 @@ app.post('/batch', async (c) => {
   const workspaceId = requestWorkspaceId(c)
   const body = await c.req.json<{ sets?: Array<Partial<RemoteRuleSet>> }>()
   const sets = body.sets ?? []
-  if (!Array.isArray(sets) || sets.length === 0) {
-    return c.json({ success: false, error: 'sets are required' }, 400)
-  }
+  if (!Array.isArray(sets) || sets.length === 0) return c.json({ success: false, error: 'sets are required' }, 400)
 
   const ts = now()
-  const createdIds: string[] = []
   await ensureZeroSetupDefaults(c.env.DB, ts, workspaceId)
   const enabledTargetGroupIds = await listEnabledTargetGroupIds(c.env.DB, workspaceId)
+  const createdIds: string[] = []
 
   for (const [index, set] of sets.entries()) {
     const validation = validateRemoteRuleSetWrite(set, { create: true })
     if (!validation.valid) {
       return c.json({ success: false, error: `invalid remote rule set at index ${index}: ${validation.error}` }, 400)
     }
-    let createInput = scopeDefaultTarget(requireCreateRemoteRuleSet(validation), workspaceId)
-    const resolvedInput = await resolveLinkedSourceRuleSet(c.env.DB, createInput, workspaceId)
-    if (!resolvedInput) {
+    const createInput = await resolveLinkedSourceRuleSet(
+      c.env.DB,
+      scopeDefaultTarget(validation as CreateRemoteRuleSetInput, workspaceId),
+      workspaceId,
+    )
+    if (!createInput) {
       return c.json({ success: false, error: `subscription source rule set is missing or unsupported at index ${index}` }, 400)
     }
-    createInput = resolvedInput
     if (!enabledTargetGroupIds.has(createInput.targetGroupId)) {
       return c.json({ success: false, error: `target group is disabled or missing: ${createInput.targetGroupId}` }, 400)
     }
     const id = newId()
     createdIds.push(id)
-    await c.env.DB.prepare(
-      `INSERT INTO remote_rule_sets
-        (id, name, url, format, behavior, preset_source, preset_id, source_overrides, source_id, source_rule_set_key, source_missing, target_group_id, update_interval, enabled, sort_order, last_updated, notes, created_at, updated_at, workspace_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        id,
-        createInput.name,
-        createInput.url,
-        createInput.format,
-        createInput.behavior,
-        null,
-        null,
-        JSON.stringify(createInput.sourceOverrides),
-        createInput.sourceId ?? null,
-        createInput.sourceRuleSetKey ?? null,
-        createInput.targetGroupId,
-        createInput.updateInterval,
-        createInput.enabled ? 1 : 0,
-        createInput.sortOrder,
-        createInput.lastUpdated ?? null,
-        createInput.notes ?? null,
-        ts,
-        ts,
-        workspaceId
-      )
-      .run()
-  }
-
-  if (createdIds.length === 0) {
-    return c.json({ success: false, error: 'No valid remote rule sets to create' }, 400)
+    await prepareRemoteRuleSetInsert(c.env.DB, id, createInput, ts, workspaceId).run()
   }
 
   const placeholders = createdIds.map(() => '?').join(',')
   const { results } = await c.env.DB.prepare(
-    `SELECT * FROM remote_rule_sets WHERE workspace_id = ? AND id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`
-  )
-    .bind(workspaceId, ...createdIds)
-    .all<Record<string, unknown>>()
-
+    `SELECT * FROM remote_rule_sets WHERE workspace_id = ? AND id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`,
+  ).bind(workspaceId, ...createdIds).all<Record<string, unknown>>()
   return c.json({ success: true, data: results.map(mapRemoteRuleSet) }, 201)
 })
 
 app.get('/:id', async (c) => {
-  const workspaceId = requestWorkspaceId(c)
   const row = await c.env.DB.prepare('SELECT * FROM remote_rule_sets WHERE id = ? AND workspace_id = ?')
-    .bind(c.req.param('id'), workspaceId)
+    .bind(c.req.param('id'), requestWorkspaceId(c))
     .first<Record<string, unknown>>()
-
   if (!row) return c.json({ success: false, error: 'Remote rule set not found' }, 404)
   return c.json({ success: true, data: mapRemoteRuleSet(row) })
 })
@@ -177,16 +134,11 @@ app.put('/:id', async (c) => {
     return c.json({ success: false, error: 'target override is only available for built-in remote rule sets' }, 400)
   }
   const validation = validateRemoteRuleSetWrite(body, { create: false })
-  if (!validation.valid) {
-    return c.json({ success: false, error: validation.error }, 400)
-  }
+  if (!validation.valid) return c.json({ success: false, error: validation.error }, 400)
   if (validation.targetGroupId !== undefined && !(await isEnabledTargetGroup(c.env.DB, validation.targetGroupId, workspaceId))) {
     return c.json({ success: false, error: 'target group is disabled or missing' }, 400)
   }
-  if (
-    typeof validation.targetOverrideGroupId === 'string'
-    && !(await isEnabledTargetGroup(c.env.DB, validation.targetOverrideGroupId, workspaceId))
-  ) {
+  if (typeof validation.targetOverrideGroupId === 'string' && !(await isEnabledTargetGroup(c.env.DB, validation.targetOverrideGroupId, workspaceId))) {
     return c.json({ success: false, error: 'target override group is disabled or missing' }, 400)
   }
   const nextEnabled = validation.enabled !== undefined ? validation.enabled : Number(existing.enabled ?? 1) === 1
@@ -195,61 +147,42 @@ app.put('/:id', async (c) => {
     ? validation.targetOverrideGroupId
     : (existing.target_override_group_id as string | null) ?? null
   if (managed && nextOverrideTargetGroupId === nextDefaultTargetGroupId) {
-    return c.json({
-      success: false,
-      error: 'target override must differ from the system default; use null to restore the default',
-    }, 400)
+    return c.json({ success: false, error: 'target override must differ from the system default; use null to restore the default' }, 400)
   }
   const nextEffectiveTargetGroupId = nextOverrideTargetGroupId ?? nextDefaultTargetGroupId
-  if (
-    managed
-    && validation.enabled === true
-    && !(await isEnabledTargetGroup(c.env.DB, nextEffectiveTargetGroupId, workspaceId))
-  ) {
+  if (managed && validation.enabled === true && !(await isEnabledTargetGroup(c.env.DB, nextEffectiveTargetGroupId, workspaceId))) {
     return c.json({
       success: false,
       code: 'managed_rule_set_unused',
       error: 'the current routing plan does not use this managed rule set; adjust the routing plan or change its target',
     }, 409)
   }
-  if (
-    nextEnabled
-    && !(managed && validation.targetOverrideGroupId === null)
-    && !(await isEnabledTargetGroup(c.env.DB, nextEffectiveTargetGroupId, workspaceId))
-  ) {
+  if (nextEnabled && !(managed && validation.targetOverrideGroupId === null) && !(await isEnabledTargetGroup(c.env.DB, nextEffectiveTargetGroupId, workspaceId))) {
     return c.json({ success: false, error: 'target group is disabled or missing' }, 400)
   }
-  const updateStatement = c.env.DB.prepare(
+
+  await c.env.DB.prepare(
     `UPDATE remote_rule_sets SET
       name = ?, url = ?, format = ?, behavior = ?, preset_source = ?, preset_id = ?, source_overrides = ?, target_group_id = ?, target_override_group_id = ?, update_interval = ?,
       enabled = ?, sort_order = ?, last_updated = ?, notes = ?, updated_at = ?
-     WHERE id = ? AND workspace_id = ?`
-  )
-    .bind(
-      validation.name ?? existing.name,
-      validation.url ?? existing.url,
-      validation.format ?? existing.format,
-      validation.behavior ?? existing.behavior,
-      existing.preset_source,
-      existing.preset_id,
-      validation.sourceOverrides !== undefined
-        ? JSON.stringify(validation.sourceOverrides)
-        : existing.source_overrides ?? '{}',
-      validation.targetGroupId ?? existing.target_group_id,
-      validation.targetOverrideGroupId !== undefined
-        ? validation.targetOverrideGroupId
-        : existing.target_override_group_id ?? null,
-      validation.updateInterval ?? existing.update_interval,
-      validation.enabled !== undefined ? (validation.enabled ? 1 : 0) : existing.enabled,
-      validation.sortOrder ?? existing.sort_order ?? 500,
-      validation.lastUpdated !== undefined ? validation.lastUpdated : existing.last_updated,
-      validation.notes !== undefined ? validation.notes : existing.notes,
-      ts,
-      id,
-      workspaceId
-    )
-
-  await updateStatement.run()
+     WHERE id = ? AND workspace_id = ?`,
+  ).bind(
+    validation.name ?? existing.name,
+    validation.url ?? existing.url,
+    validation.format ?? existing.format,
+    validation.behavior ?? existing.behavior,
+    existing.preset_source,
+    existing.preset_id,
+    validation.sourceOverrides !== undefined ? JSON.stringify(validation.sourceOverrides) : existing.source_overrides ?? '{}',
+    validation.targetGroupId ?? existing.target_group_id,
+    validation.targetOverrideGroupId !== undefined ? validation.targetOverrideGroupId : existing.target_override_group_id ?? null,
+    validation.updateInterval ?? existing.update_interval,
+    validation.enabled !== undefined ? (validation.enabled ? 1 : 0) : existing.enabled,
+    validation.sortOrder ?? existing.sort_order ?? 500,
+    validation.lastUpdated !== undefined ? validation.lastUpdated : existing.last_updated,
+    validation.notes !== undefined ? validation.notes : existing.notes,
+    ts, id, workspaceId,
+  ).run()
 
   if (managed && validation.targetOverrideGroupId !== undefined) {
     await ensureZeroSetupDefaults(c.env.DB, now(), workspaceId)
@@ -270,15 +203,14 @@ app.delete('/:id', async (c) => {
   if (isManagedRemoteRuleSet(row)) {
     return c.json({ success: false, error: 'built-in remote rule sets can be disabled but not deleted' }, 400)
   }
-
   await c.env.DB.prepare('DELETE FROM remote_rule_sets WHERE id = ? AND workspace_id = ?').bind(id, workspaceId).run()
   await ensureZeroSetupDefaults(c.env.DB, now(), workspaceId)
   return c.json({ success: true, data: { id } })
 })
 
 export interface ManagedRemoteRuleSetFields {
-  preset_source?: unknown;
-  preset_id?: unknown;
+  preset_source?: unknown
+  preset_id?: unknown
 }
 
 export function isManagedRemoteRuleSet(row: ManagedRemoteRuleSetFields): boolean {
@@ -287,9 +219,7 @@ export function isManagedRemoteRuleSet(row: ManagedRemoteRuleSetFields): boolean
 
 export function isManagedRemoteRuleSetUpdate(body: Partial<RemoteRuleSet>): boolean {
   const keys = Object.keys(body)
-  return keys.length > 0 && keys.every(
-    key => key === 'enabled' || key === 'sourceOverrides' || key === 'targetOverrideGroupId'
-  )
+  return keys.length > 0 && keys.every(key => key === 'enabled' || key === 'sourceOverrides' || key === 'targetOverrideGroupId')
 }
 
 const RULE_SET_BEHAVIORS: ReadonlySet<RuleSetBehavior> = new Set(['domain', 'ipcidr', 'classical'])
@@ -324,18 +254,10 @@ type CreateRemoteRuleSetInput = Extract<RemoteRuleSetWriteValidation, { valid: t
   format: RuleSetFormat
   behavior: RuleSetBehavior
   sourceOverrides: RemoteRuleSetSourceOverrides
-  sourceId?: string
-  sourceRuleSetKey?: string
   targetGroupId: string
   updateInterval: number
   enabled: boolean
   sortOrder: number
-}
-
-function requireCreateRemoteRuleSet(
-  validation: Extract<RemoteRuleSetWriteValidation, { valid: true }>
-): CreateRemoteRuleSetInput {
-  return validation as CreateRemoteRuleSetInput
 }
 
 async function resolveLinkedSourceRuleSet(
@@ -347,13 +269,7 @@ async function resolveLinkedSourceRuleSet(
   const candidates = await listSourceRemoteRuleSets(db, input.sourceId, workspaceId)
   const candidate = candidates?.find(item => item.key === input.sourceRuleSetKey)
   if (!candidate) return null
-  return {
-    ...input,
-    url: candidate.url,
-    format: candidate.format,
-    behavior: candidate.behavior,
-    updateInterval: candidate.updateInterval,
-  }
+  return { ...input, url: candidate.url, format: candidate.format, behavior: candidate.behavior, updateInterval: candidate.updateInterval }
 }
 
 function scopeDefaultTarget(input: CreateRemoteRuleSetInput, workspaceId: string): CreateRemoteRuleSetInput {
@@ -364,32 +280,25 @@ function scopeDefaultTarget(input: CreateRemoteRuleSetInput, workspaceId: string
 
 export function validateRemoteRuleSetWrite(
   body: Partial<RemoteRuleSet>,
-  options: { create: boolean }
+  options: { create: boolean },
 ): RemoteRuleSetWriteValidation {
   const booleanError = validateOptionalBooleanFields(body, ['enabled', 'sourceMissing'])
   if (booleanError) return { valid: false, error: booleanError }
 
   const name = normalizeOptionalText(body.name)
-  if (options.create && !name) return { valid: false, error: 'name is required' }
-  if (body.name !== undefined && !name) return { valid: false, error: 'name is required' }
+  if ((options.create || body.name !== undefined) && !name) return { valid: false, error: 'name is required' }
 
   const url = body.url !== undefined ? normalizeHttpUrl(body.url) : undefined
   if (options.create && !url) return { valid: false, error: 'url is required' }
   if (body.url !== undefined && !url) return { valid: false, error: 'url must be a public http(s) URL' }
 
   if (options.create && !body.format) return { valid: false, error: 'format is required' }
-  if (body.format !== undefined && !isRuleSetFormat(body.format)) {
-    return { valid: false, error: 'invalid rule set format' }
-  }
+  if (body.format !== undefined && !isRuleSetFormat(body.format)) return { valid: false, error: 'invalid rule set format' }
 
   if (options.create && !body.behavior) return { valid: false, error: 'behavior is required' }
-  if (body.behavior !== undefined && !isValidRuleSetBehavior(body.behavior)) {
-    return { valid: false, error: 'invalid rule set behavior' }
-  }
+  if (body.behavior !== undefined && !isValidRuleSetBehavior(body.behavior)) return { valid: false, error: 'invalid rule set behavior' }
 
-  const sourceOverrides = body.sourceOverrides !== undefined
-    ? normalizeSourceOverrides(body.sourceOverrides)
-    : undefined
+  const sourceOverrides = body.sourceOverrides !== undefined ? normalizeSourceOverrides(body.sourceOverrides) : undefined
   if (sourceOverrides === null) {
     return { valid: false, error: 'sourceOverrides must contain public http(s) URLs for supported target clients' }
   }
@@ -403,9 +312,7 @@ export function validateRemoteRuleSetWrite(
   if (!options.create && body.targetGroupId !== undefined && !targetGroupId) {
     return { valid: false, error: 'targetGroupId is required' }
   }
-  const targetOverrideGroupId = body.targetOverrideGroupId === null
-    ? null
-    : normalizeOptionalText(body.targetOverrideGroupId)
+  const targetOverrideGroupId = body.targetOverrideGroupId === null ? null : normalizeOptionalText(body.targetOverrideGroupId)
   if (body.targetOverrideGroupId !== undefined && body.targetOverrideGroupId !== null && !targetOverrideGroupId) {
     return { valid: false, error: 'targetOverrideGroupId must be a group id or null' }
   }
@@ -442,7 +349,7 @@ export function validateRemoteRuleSetWrite(
 }
 
 function normalizeSourceOverrides(value: unknown): RemoteRuleSetSourceOverrides | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  if (!isPlainRecord(value)) return null
   const entries = Object.entries(value)
   if (entries.length > FULL_CONFIG_EXPORT_FORMATS.length) return null
   const normalized: RemoteRuleSetSourceOverrides = {}
@@ -453,37 +360,6 @@ function normalizeSourceOverrides(value: unknown): RemoteRuleSetSourceOverrides 
     normalized[target] = url
   }
   return normalized
-}
-
-function normalizeOptionalText(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const text = value.trim()
-  return text || undefined
-}
-
-function normalizeNullableText(value: unknown): string | null {
-  if (value === null) return null
-  if (typeof value !== 'string') return null
-  const text = value.trim()
-  return text || null
-}
-
-function normalizeHttpUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const text = value.trim()
-  return isSafeRemoteHttpUrl(text) ? text : undefined
-}
-
-function normalizePositiveInteger(value: unknown): number | undefined {
-  const numberValue = Number(value)
-  if (!Number.isInteger(numberValue) || numberValue <= 0) return undefined
-  return numberValue
-}
-
-function normalizeInteger(value: unknown): number | undefined {
-  const numberValue = Number(value)
-  if (!Number.isInteger(numberValue)) return undefined
-  return numberValue
 }
 
 export default app
