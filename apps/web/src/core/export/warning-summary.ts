@@ -20,9 +20,14 @@ export function summarizeExportWarnings(warnings: CompatibilityWarning[]): Expor
   }
 }
 
+type TranslateFn = {
+  (key: string): string
+  (key: string, options: Record<string, unknown>): string
+}
+
 export function exportWarningSummaryText(
   summary: ExportWarningSummary,
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TranslateFn,
   readiness: ExportDownloadReadiness,
 ): string {
   if (summary.total === 0) return t('export.validation_ready')

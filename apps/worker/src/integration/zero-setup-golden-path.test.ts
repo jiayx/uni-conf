@@ -44,7 +44,6 @@ describe('zero-setup golden path (real D1 via Miniflare)', () => {
       workers: [{
         config: {
           name: 'test-worker',
-          type: 'worker',
           compatibilityDate: '2026-09-12',
           manifest: {
             mainModule: 'index.js',

@@ -13,10 +13,9 @@
     "typecheck": "pnpm check:protocols && tsc --noEmit"
   },
   "devDependencies": {
-    "json-schema-to-typescript": "^16.0.0",
     "typescript": "catalog:"
   },
   "dependencies": {
-    "meta-json-schema": "1.19.30"
+    "meta-json-schema": "1.19.34"
   }
 }

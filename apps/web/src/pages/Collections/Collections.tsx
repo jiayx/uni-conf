@@ -893,7 +893,12 @@ function normalizeListValue(operator: FilterOperator, value: NodeFilter['value']
   return (Array.isArray(value) ? value.join(',') : value).split(',').map(item => item.trim()).filter(Boolean)
 }
 
-function scopeText(collection: NodeCollection, t: (key: string, options?: Record<string, unknown>) => string): string {
+type TranslateFn = {
+  (key: string): string
+  (key: string, options: Record<string, unknown>): string
+}
+
+function scopeText(collection: NodeCollection, t: TranslateFn): string {
   if (collection.emptySelection || collection.nodeIds.length > 0) {
     return t('collections.scope_specific_nodes', { count: collection.nodeIds.length })
   }
@@ -906,7 +911,7 @@ function optionSummaryLabel<T extends string>(
   summaryKey: string,
   options: ReadonlyArray<{ value: T; labelKey: string }>,
   value: T,
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TranslateFn,
 ): string {
   const option = options.find(item => item.value === value)
   return t(summaryKey, { value: option ? t(option.labelKey) : value })

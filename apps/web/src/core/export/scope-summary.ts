@@ -1,13 +1,18 @@
 import type { ExportConfig, NodeCollection, ProxyGroup, ProxyRule, RemoteRuleSet } from '@uni-conf/types'
 import { isRemoteRuleSetCompatible } from '@/core/remote-rules/compatibility'
 
+type TranslateFn = {
+  (key: string): string
+  (key: string, options: Record<string, unknown>): string
+}
+
 export function exportConfigScopeSummary(
   config: ExportConfig,
   collections: NodeCollection[],
   groups: ProxyGroup[],
   rules: ProxyRule[],
   remoteSets: RemoteRuleSet[],
-  t: (key: string, options?: Record<string, unknown>) => string
+  t: TranslateFn
 ): string {
   const isUnrestricted = (
     config.includeCollectionIds.length === 0
@@ -35,7 +40,7 @@ function summaryPart(
   label: string,
   eligible: Array<{ id: string }>,
   ids: string[],
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TranslateFn,
 ): string {
   const selected = new Set(ids)
   return t('export.scope_summary_count', {
