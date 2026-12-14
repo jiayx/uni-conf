@@ -15,12 +15,12 @@ describe('settings route helpers', () => {
       language: 'zh',
       theme: 'system',
       unmatchedTrafficPolicy: 'proxy',
-      routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
+      routingPolicyScenarios: ['ai', 'development', 'streaming', 'diagnostics'],
       routingOutletPreferences: {
         'builtin-ai': 'auto:country:US:url-test',
         'builtin-streaming': 'group:builtin-auto-select',
       },
-      exportNodeNamingMode: 'source_region_sequence',
+      exportNodeNamingMode: 'original',
       dnsRealIpDomains: ['*.example.local', 'api.example.com'],
       autoNodeGroupsEnabled: true,
       autoNodeGroupTypes: ['url-test', 'fallback'],
@@ -46,6 +46,8 @@ describe('settings route helpers', () => {
     expect(validateSettingsPatch({ routingOutletPreferences: { 'builtin-ai': 'auto:country:USA:url-test' } })).toBe('invalid routing outlet preferences')
     expect(validateSettingsPatch({ routingOutletPreferences: { 'builtin-ai': 'auto:country:us:url-test' } })).toBe('invalid routing outlet preferences')
     expect(validateSettingsPatch({ exportNodeNamingMode: 'random' as never })).toBe('invalid export node naming mode')
+    expect(validateSettingsPatch({ exportNodeNamingMode: 'region_sequence' as never })).toBe('invalid export node naming mode')
+    expect(validateSettingsPatch({ exportNodeNamingMode: 'source_region_sequence' as never })).toBe('invalid export node naming mode')
     expect(validateSettingsPatch({ dnsResolutionMode: 'split' })).toBe('unknown settings field: dnsResolutionMode')
     expect(validateSettingsPatch({ dnsRealIpDomains: ['valid.example', 'bad domain'] })).toBe('invalid DNS real-IP domains')
     expect(validateSettingsPatch({ dnsRealIpDomains: ['example.com"; injected: true'] })).toBe('invalid DNS real-IP domains')

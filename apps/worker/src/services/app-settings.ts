@@ -25,8 +25,6 @@ export const SETTINGS_ENUMS = {
   routingPolicyScenarios: new Set<RoutingPolicyScenarioId>(ALL_ROUTING_POLICY_SCENARIO_IDS),
   exportNodeNamingMode: new Set<ExportNodeNamingMode>([
     'original',
-    'region_sequence',
-    'source_region_sequence',
     'smart',
   ]),
 } as const
@@ -72,7 +70,7 @@ export const normalizeTheme = (value: unknown): ThemePreference => normalizeEnum
 export const normalizeUnmatchedTrafficPolicy = (value: unknown): UnmatchedTrafficPolicy =>
   normalizeEnum(value, SETTINGS_ENUMS.unmatchedTrafficPolicy, 'proxy')
 export const normalizeExportNodeNamingMode = (value: unknown): ExportNodeNamingMode =>
-  normalizeEnum(value, SETTINGS_ENUMS.exportNodeNamingMode, 'smart')
+  normalizeEnum(value, SETTINGS_ENUMS.exportNodeNamingMode, 'original')
 
 export function normalizeRoutingPolicyScenarios(value: unknown): RoutingPolicyScenarioId[] {
   const rawItems = parseArrayValue(value)

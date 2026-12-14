@@ -47,13 +47,12 @@ const DEFAULT_GENERATED_GROUPS: ReadonlyArray<{
   { id: 'builtin-crypto', name: 'Crypto', type: 'select', sortOrder: 9, builtins: [], collectionIds: [] },
   { id: 'builtin-gaming', name: 'Gaming', type: 'select', sortOrder: 10, builtins: [], collectionIds: [] },
   { id: 'builtin-broker', name: 'Broker', type: 'select', sortOrder: 11, builtins: [], collectionIds: [] },
-  { id: 'builtin-developer', name: 'Developer', type: 'select', sortOrder: 12, builtins: [], collectionIds: [] },
-  { id: 'builtin-direct', name: 'DIRECT', type: 'direct', sortOrder: 13, builtins: ['DIRECT'], collectionIds: [] },
-  { id: 'builtin-reject', name: 'REJECT', type: 'reject', sortOrder: 14, builtins: ['REJECT'], collectionIds: [] },
-  { id: 'builtin-all-nodes', name: '全部节点', type: 'select', sortOrder: 15, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
-  { id: 'builtin-node-select', name: '节点选择', type: 'select', sortOrder: 16, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
-  { id: 'builtin-auto-select', name: '自动选择', type: 'url-test', sortOrder: 17, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
-  { id: 'builtin-fallback-select', name: '故障切换', type: 'fallback', sortOrder: 18, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
+  { id: 'builtin-direct', name: 'DIRECT', type: 'direct', sortOrder: 12, builtins: ['DIRECT'], collectionIds: [] },
+  { id: 'builtin-reject', name: 'REJECT', type: 'reject', sortOrder: 13, builtins: ['REJECT'], collectionIds: [] },
+  { id: 'builtin-all-nodes', name: '全部节点', type: 'select', sortOrder: 14, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
+  { id: 'builtin-node-select', name: '节点选择', type: 'select', sortOrder: 15, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
+  { id: 'builtin-auto-select', name: '自动选择', type: 'url-test', sortOrder: 16, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
+  { id: 'builtin-fallback-select', name: '故障切换', type: 'fallback', sortOrder: 17, builtins: [], collectionIds: [DEFAULT_NODE_POOL_COLLECTION_ID] },
 ]
 
 const matchesBaseId = (id: string, baseId: string) => id === baseId || id.endsWith(`:${baseId}`)
@@ -198,6 +197,13 @@ async function ensureDefaultGeneratedGroups(db: D1Database, ts: string, workspac
            OR test_url IS NOT ? OR interval IS NOT ? OR tolerance IS NOT ? OR lazy IS NOT ? OR sort_order IS NOT ? OR is_builtin IS NOT 1)`,
     ).bind(...fields, ts, id, workspaceId, ...fields))
   }
+
+  canonicalStatements.push(db.prepare(`
+    DELETE FROM groups
+    WHERE id = ? AND workspace_id = ? AND is_builtin = 1
+      AND NOT EXISTS (SELECT 1 FROM rules WHERE target_group_id = groups.id)
+      AND NOT EXISTS (SELECT 1 FROM remote_rule_sets WHERE target_group_id = groups.id OR target_override_group_id = groups.id)
+  `).bind(workspaceEntityId(workspaceId, 'builtin-developer'), workspaceId))
 
   await db.batch(insertStatements)
   await db.batch(canonicalStatements)

@@ -14,7 +14,7 @@ const settings = vi.hoisted((): AppSettings => ({
   language: 'en',
   theme: 'system',
   unmatchedTrafficPolicy: 'proxy',
-  routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
+  routingPolicyScenarios: ['ai', 'development', 'streaming', 'diagnostics'],
   exportNodeNamingMode: 'smart',
   enableAutoRefresh: true,
   dnsRealIpDomains: [],
@@ -146,7 +146,10 @@ describe('Settings data safety', () => {
 
   it('shows the active export node naming description inline', async () => {
     render(<MemoryRouter><Settings /></MemoryRouter>)
-    expect(await screen.findByText(/Country\/region \+ source \+ sequence/)).toBeInTheDocument()
+    expect(await screen.findByText(/Name by region and sequence/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Standardized Naming' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Keep Original' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Region + Sequence' })).not.toBeInTheDocument()
   })
 
   it('edits the DNS policy globally via explicit Save and explains its scope', async () => {

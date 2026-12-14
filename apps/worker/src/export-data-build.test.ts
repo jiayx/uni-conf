@@ -5,7 +5,7 @@ import { getAppSettings } from './services/app-settings';
 
 vi.mock('./services/app-settings', () => ({
   getAppSettings: vi.fn(async () => ({
-    exportNodeNamingMode: 'source_region_sequence',
+    exportNodeNamingMode: 'smart',
     unmatchedTrafficPolicy: 'proxy',
   })),
 }));
@@ -46,8 +46,8 @@ describe('buildExportData', () => {
     expect(data.nodes.map((node) => node.server).sort()).toEqual(['hk.example.com', 'us.example.com']);
     expect(data.nodes.map((node) => node.server)).not.toContain('us-high.example.com');
     expect(data.nodes.map((node) => node.server)).not.toContain('us-disabled.example.com');
-    expect(data.collectionNodeNames['collection-us']).toEqual(['Airport A - US - 01']);
-    expect(data.collectionNodeNames['collection-hk']).toEqual(['Airport A - HK - 01']);
+    expect(data.collectionNodeNames['collection-us']).toEqual(['US - 01']);
+    expect(data.collectionNodeNames['collection-hk']).toEqual(['HK - 01']);
   });
 
   it('keeps DIRECT and REJECT rules when a selected routing policy group references foundation targets', async () => {
@@ -71,7 +71,7 @@ describe('buildExportData', () => {
 
   it('makes the unmatched traffic setting authoritative over stored MATCH rules', async () => {
     vi.mocked(getAppSettings).mockResolvedValueOnce({
-      exportNodeNamingMode: 'source_region_sequence',
+      exportNodeNamingMode: 'smart',
       unmatchedTrafficPolicy: 'direct',
     } as Awaited<ReturnType<typeof getAppSettings>>);
     const db = createScopedDb();

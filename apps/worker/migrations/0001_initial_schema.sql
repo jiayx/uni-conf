@@ -243,9 +243,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
   unmatched_traffic_policy TEXT NOT NULL DEFAULT 'proxy' CHECK (
     unmatched_traffic_policy IN ('proxy', 'direct')
   ),
-  routing_policy_scenarios TEXT NOT NULL DEFAULT '["ai-development","streaming","diagnostics"]',
+  routing_policy_scenarios TEXT NOT NULL DEFAULT '["ai","development","streaming","diagnostics"]',
   routing_outlet_preferences TEXT,
-  export_node_naming_mode TEXT NOT NULL DEFAULT 'smart',
+  export_node_naming_mode TEXT NOT NULL DEFAULT 'original',
   dns_real_ip_domains TEXT NOT NULL DEFAULT '[]' CHECK (
     json_valid(dns_real_ip_domains)
     AND json_type(dns_real_ip_domains) = 'array'
@@ -294,17 +294,16 @@ INSERT OR IGNORE INTO groups (id, name, type, collection_ids, group_ids, builtin
   ('builtin-streaming', 'Streaming', 'select',   '[]', '[]', '[]', 1, 2,  1, datetime('now'), datetime('now'), 'default'),
   ('builtin-social',    'Social',    'select',   '[]', '[]', '[]', 0, 3,  1, datetime('now'), datetime('now'), 'default'),
   ('builtin-github',    'GitHub',    'select',   '[]', '[]', '[]', 1, 4,  1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-google',    'Google',    'select',   '[]', '[]', '[]', 1, 5,  1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-google',    'Google',    'select',   '[]', '[]', '[]', 0, 5,  1, datetime('now'), datetime('now'), 'default'),
   ('builtin-apple',     'Apple',     'select',   '[]', '[]', '[]', 0, 6,  1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-microsoft', 'Microsoft', 'select',   '[]', '[]', '[]', 1, 7,  1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-microsoft', 'Microsoft', 'select',   '[]', '[]', '[]', 0, 7,  1, datetime('now'), datetime('now'), 'default'),
   ('builtin-speedtest', 'Speedtest', 'select',   '[]', '[]', '[]', 1, 8,  1, datetime('now'), datetime('now'), 'default'),
   ('builtin-crypto',    'Crypto',    'select',   '[]', '[]', '[]', 0, 9,  1, datetime('now'), datetime('now'), 'default'),
   ('builtin-gaming',    'Gaming',    'select',   '[]', '[]', '[]', 0, 10, 1, datetime('now'), datetime('now'), 'default'),
   ('builtin-broker',    'Broker',    'select',   '[]', '[]', '[]', 0, 11, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-developer', 'Developer', 'select',   '[]', '[]', '[]', 0, 12, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-direct',    'DIRECT',    'direct',   '[]', '[]', '["DIRECT"]',  1, 13, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-reject',    'REJECT',    'reject',   '[]', '[]', '["REJECT"]',  1, 14, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-all-nodes', '全部节点',   'select',   '["builtin-default-node-pool"]', '[]', '[]', 1, 15, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-node-select', '节点选择', 'select',   '["builtin-default-node-pool"]', '[]', '[]', 1, 16, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-auto-select', '自动选择', 'url-test', '["builtin-default-node-pool"]', '[]', '[]', 1, 17, 1, datetime('now'), datetime('now'), 'default'),
-  ('builtin-fallback-select', '故障切换', 'fallback', '["builtin-default-node-pool"]', '[]', '[]', 1, 18, 1, datetime('now'), datetime('now'), 'default');
+  ('builtin-direct',    'DIRECT',    'direct',   '[]', '[]', '["DIRECT"]',  1, 12, 1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-reject',    'REJECT',    'reject',   '[]', '[]', '["REJECT"]',  1, 13, 1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-all-nodes', '全部节点',   'select',   '["builtin-default-node-pool"]', '[]', '[]', 1, 14, 1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-node-select', '节点选择', 'select',   '["builtin-default-node-pool"]', '[]', '[]', 1, 15, 1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-auto-select', '自动选择', 'url-test', '["builtin-default-node-pool"]', '[]', '[]', 1, 16, 1, datetime('now'), datetime('now'), 'default'),
+  ('builtin-fallback-select', '故障切换', 'fallback', '["builtin-default-node-pool"]', '[]', '[]', 1, 17, 1, datetime('now'), datetime('now'), 'default');

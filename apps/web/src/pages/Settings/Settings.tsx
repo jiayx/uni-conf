@@ -32,10 +32,8 @@ import pageStyles from '@/styles/page.module.css'
 import styles from './Settings.module.css'
 
 const EXPORT_NODE_NAMING_PRESETS: Array<{ id: ExportNodeNamingMode; nameKey: string; descriptionKey: string }> = [
-  { id: 'smart', nameKey: 'settings.naming_smart', descriptionKey: 'settings.naming_smart_desc' },
   { id: 'original', nameKey: 'settings.naming_original', descriptionKey: 'settings.naming_original_desc' },
-  { id: 'region_sequence', nameKey: 'settings.naming_region_sequence', descriptionKey: 'settings.naming_region_sequence_desc' },
-  { id: 'source_region_sequence', nameKey: 'settings.naming_source_region_sequence', descriptionKey: 'settings.naming_source_region_sequence_desc' },
+  { id: 'smart', nameKey: 'settings.naming_smart', descriptionKey: 'settings.naming_smart_desc' },
 ]
 const THEME_OPTIONS: Array<{ id: ThemePreference; icon: IconName; labelKey: string }> = [
   { id: 'system', icon: 'monitor', labelKey: 'settings.theme_system' },

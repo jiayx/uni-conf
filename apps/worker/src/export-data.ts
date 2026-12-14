@@ -198,22 +198,83 @@ async function buildSourceNameById(db: D1Database, workspaceId: string): Promise
 }
 
 export function applyExportNodeNames(rows: Row[], sourceNameById: Map<string, string>, mode: ExportNodeNamingMode): Row[] {
-  if (mode === 'original') return rows.map(row => ({ ...row, name: sanitizeExportLabel(row.name) }))
+  if (mode === 'original') return applyOriginalExportNodeNames(rows, sourceNameById)
+
+  const distinctSources = new Set(
+    rows.map(row => String(row.source_id ?? '').trim()).filter(Boolean),
+  )
+  const includeSource = distinctSources.size > 1
   const counters = new Map<string, number>()
+
   return rows.map((row) => {
     const countryCode = String(row.country_code ?? '').trim().toUpperCase()
     const country = String(row.country ?? '').trim()
     const region = countryCode || (country ? normalizeExportNamePart(country) : 'Other')
     const sourceName = normalizeExportNamePart(sourceNameById.get(String(row.source_id ?? '')) ?? String(row.source_id ?? 'Source'))
-    const key = mode === 'region_sequence' ? region : mode === 'source_region_sequence' ? `${sourceName}\u0000${region}` : `${region}\u0000${sourceName}`
+    const key = includeSource ? `${region}\u0000${sourceName}` : region
     const seq = ((counters.get(key) ?? 0) + 1).toString().padStart(2, '0')
     counters.set(key, Number(seq))
-    const name = mode === 'region_sequence'
-      ? `${region} - ${seq}`
-      : mode === 'source_region_sequence'
-        ? `${sourceName} - ${region} - ${seq}`
-        : `${region} - ${sourceName} - ${seq}`
+    const name = includeSource ? `${region} - ${sourceName} - ${seq}` : `${region} - ${seq}`
     return { ...row, name }
+  })
+}
+
+function applyOriginalExportNodeNames(rows: Row[], sourceNameById: Map<string, string>): Row[] {
+  const entries = rows.map((row) => ({
+    row,
+    baseName: sanitizeExportLabel(row.name),
+    sourceKey: String(row.source_id ?? '').trim(),
+  }))
+
+  const baseCounts = new Map<string, number>()
+  const baseSources = new Map<string, Set<string>>()
+  for (const entry of entries) {
+    baseCounts.set(entry.baseName, (baseCounts.get(entry.baseName) ?? 0) + 1)
+    if (entry.sourceKey) {
+      let sources = baseSources.get(entry.baseName)
+      if (!sources) {
+        sources = new Set<string>()
+        baseSources.set(entry.baseName, sources)
+      }
+      sources.add(entry.sourceKey)
+    }
+  }
+
+  const preferredNames = entries.map((entry) => {
+    if ((baseCounts.get(entry.baseName) ?? 0) <= 1) return entry.baseName
+    if ((baseSources.get(entry.baseName)?.size ?? 0) > 1) {
+      const rawSource = sourceNameById.get(entry.sourceKey) ?? (entry.sourceKey || 'Source')
+      const sourceLabel = sanitizeExportLabel(normalizeExportNamePart(rawSource))
+      return `${entry.baseName} - ${sourceLabel}`
+    }
+    return entry.baseName
+  })
+
+  const preferredCounts = new Map<string, number>()
+  for (const name of preferredNames) {
+    preferredCounts.set(name, (preferredCounts.get(name) ?? 0) + 1)
+  }
+
+  const used = new Set<string>()
+  for (const [name, count] of preferredCounts) {
+    if (count === 1) used.add(name)
+  }
+
+  const seqByPreferred = new Map<string, number>()
+  return entries.map((entry, index) => {
+    const preferred = preferredNames[index]!
+    if ((preferredCounts.get(preferred) ?? 0) <= 1) {
+      return { ...entry.row, name: preferred }
+    }
+    let seq = seqByPreferred.get(preferred) ?? 0
+    let candidate = ''
+    do {
+      seq += 1
+      candidate = `${preferred} - ${String(seq).padStart(2, '0')}`
+    } while (used.has(candidate))
+    seqByPreferred.set(preferred, seq)
+    used.add(candidate)
+    return { ...entry.row, name: candidate }
   })
 }
 

@@ -269,11 +269,11 @@ export interface ExportConfig {
 export type Language = 'zh' | 'en';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type UnmatchedTrafficPolicy = 'proxy' | 'direct';
-export type RoutingPolicyScenarioId = 'ai-development' | 'streaming' | 'communication' | 'gaming' | 'finance' | 'brokerage' | 'diagnostics' | 'platform';
+export type RoutingPolicyScenarioId = 'ai' | 'development' | 'streaming' | 'communication' | 'gaming' | 'finance' | 'brokerage' | 'diagnostics' | 'platform';
 export interface ExportDnsPolicy {
   additionalRealIpDomains: string[];
 }
-export type ExportNodeNamingMode = 'original' | 'region_sequence' | 'source_region_sequence' | 'smart';
+export type ExportNodeNamingMode = 'original' | 'smart';
 export type AutoNodeGroupType = 'select' | 'url-test' | 'fallback';
 
 export interface AppSettings {
@@ -446,6 +446,16 @@ export interface ApiErrorDetails {
 // Dashboard Stats
 // ============================================================
 
+export interface DashboardSourceSummary {
+  id: string;
+  name: string;
+  type: SourceType;
+  enabled: boolean;
+  nodeCount: number;
+  lastUpdated?: string;
+  lastRefreshError?: string;
+}
+
 export interface DashboardStats {
   sourceCount: number;
   sourceRefreshFailureCount?: number;
@@ -454,10 +464,14 @@ export interface DashboardStats {
   collectionCount: number;
   groupCount: number;
   ruleCount: number;
+  enabledRemoteRuleSetCount?: number;
   exportConfigCount: number;
   defaultExportToken?: string;
   defaultExportName?: string;
   defaultExportFormat?: ExportFormat;
   defaultExportEnabled?: boolean;
   lastRefreshedAt?: string;
+  unmatchedTrafficPolicy?: UnmatchedTrafficPolicy;
+  activeScenarioCount?: number;
+  sources?: DashboardSourceSummary[];
 }

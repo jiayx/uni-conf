@@ -217,7 +217,7 @@ describe('routing policy group sync', () => {
 
   it.each([
     [
-      ['ai-development', 'streaming', 'diagnostics'],
+      ['ai', 'development', 'streaming', 'diagnostics'],
       [
         'PROXY',
         'DIRECT',
@@ -228,9 +228,6 @@ describe('routing policy group sync', () => {
         '故障切换',
         'AI',
         'GITHUB',
-        'GOOGLE',
-        'MICROSOFT',
-        'DEVELOPER',
         'STREAMING',
         'SPEEDTEST',
       ],
@@ -250,6 +247,8 @@ describe('routing policy group sync', () => {
         'CRYPTO',
         'BROKER',
         'APPLE',
+        'MICROSOFT',
+        'GOOGLE',
       ],
     ],
   ] as const)('resolves the %s scenario selection with foundation outlets', (scenarioIds, groupNames) => {
@@ -290,9 +289,6 @@ describe('routing policy group sync', () => {
       '故障切换',
       'AI',
       'GITHUB',
-      'GOOGLE',
-      'MICROSOFT',
-      'DEVELOPER',
       'STREAMING',
       'SOCIAL',
       'GAMING',
@@ -300,6 +296,8 @@ describe('routing policy group sync', () => {
       'BROKER',
       'SPEEDTEST',
       'APPLE',
+      'MICROSOFT',
+      'GOOGLE',
     ]);
   });
 

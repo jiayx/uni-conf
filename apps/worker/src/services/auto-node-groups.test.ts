@@ -198,7 +198,7 @@ function makeSettings(patch: Partial<AppSettings>): AppSettings {
     language: 'zh',
     theme: 'system',
     unmatchedTrafficPolicy: 'proxy',
-    routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
+    routingPolicyScenarios: ['ai', 'development', 'streaming', 'diagnostics'],
     exportNodeNamingMode: 'smart',
     dnsRealIpDomains: [],
     enableAutoRefresh: true,

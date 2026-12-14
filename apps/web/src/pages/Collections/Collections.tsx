@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/Badge/Badge'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
 import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
-import { CardGridSkeleton, FormSkeleton, TableSkeleton } from '@/components/ui/Skeleton/Skeleton'
+import { CardGridSkeleton, FormSkeleton, Skeleton } from '@/components/ui/Skeleton/Skeleton'
 import { CheckboxField, SelectField } from '@/components/ui/FormFields/FormFields'
 import { MultiSelect } from '@/components/ui/MultiSelect/MultiSelect'
 import { PlusIcon } from '@/components/ui/Icons/Icons'
@@ -61,8 +61,6 @@ type CollectionEditorState = { form: CollectionForm; groupType: GeneratedGroupTy
 interface AutoEditorSnapshot {
   autoCountries: string[]
   autoTags: string[]
-  autoTypes: GeneratedGroupType[]
-  includeFlag: boolean
 }
 
 const GENERATED_GROUP_TYPES: Array<{ value: GeneratedGroupType; labelKey: string }> = [
@@ -120,14 +118,10 @@ const createEmptyEditor = (): CollectionEditorState => ({
 function createAutoEditorSnapshot(
   autoCountries: ReadonlySet<string>,
   autoTags: ReadonlySet<string>,
-  autoTypes: ReadonlySet<GeneratedGroupType>,
-  includeFlag: boolean,
 ): AutoEditorSnapshot {
   return {
     autoCountries: [...autoCountries].sort(),
     autoTags: [...autoTags].sort(),
-    autoTypes: [...autoTypes].sort(),
-    includeFlag,
   }
 }
 
@@ -162,19 +156,15 @@ export function Collections() {
   const [autoError, setAutoError] = useState<unknown | null>(null)
   const [selectedAutoCountries, toggleAutoCountry, setSelectedAutoCountries] = useSetToggle<string>()
   const [selectedAutoTags, toggleAutoTag, setSelectedAutoTags] = useSetToggle<string>()
-  const [selectedAutoTypes, toggleAutoType, setSelectedAutoTypes] = useSetToggle<GeneratedGroupType>(['url-test'])
-  const [autoNamesIncludeFlag, setAutoNamesIncludeFlag] = useState(true)
   const [autoApplying, setAutoApplying] = useState(false)
   const [initialAutoEditor, setInitialAutoEditor] = useState<AutoEditorSnapshot>(() =>
-    createAutoEditorSnapshot(new Set(), new Set(), new Set(['url-test']), true),
+    createAutoEditorSnapshot(new Set(), new Set()),
   )
 
   const autoEditorDirty = showAutoModal && !formValuesEqual(
-    createAutoEditorSnapshot(selectedAutoCountries, selectedAutoTags, selectedAutoTypes, autoNamesIncludeFlag),
+    createAutoEditorSnapshot(selectedAutoCountries, selectedAutoTags),
     initialAutoEditor,
   )
-  const autoSelectionMissingType = selectedAutoTypes.size === 0
-    && (selectedAutoCountries.size > 0 || selectedAutoTags.size > 0)
   useUnsavedChangesGuard(autoEditorDirty)
 
   useEffect(() => {
@@ -196,6 +186,11 @@ export function Collections() {
   useEffect(() => {
     if (loadError != null && collections.length > 0) toast.error(loadError)
   }, [loadError, collections.length])
+
+  useEffect(() => {
+    setRequestedPreviewIds(new Set())
+    setPreviewErrors({})
+  }, [collections])
 
   useEffect(() => {
     const missingIds = collections
@@ -263,6 +258,8 @@ export function Collections() {
       const updated = await api.settings.update(patch)
       applySettings(updated)
       await Promise.all([fetchCollections(), fetchGroups()])
+      setRequestedPreviewIds(new Set())
+      setPreviewErrors({})
     } catch (error) {
       toast.error(error)
     } finally {
@@ -295,24 +292,17 @@ export function Collections() {
                 tagKeys: latestTagSuggestions.map(item => item.key),
                 types: configuredTypes.length > 0 ? configuredTypes : (['url-test'] as GeneratedGroupType[]),
               }))
-      const defaultTypes = new Set<GeneratedGroupType>(configuredTypes.filter(isGeneratedGroupType))
       const defaultCountries = new Set<string>()
       const defaultTags = new Set<string>()
       for (const key of defaultKeys) {
         const marker = parseAutoNodeGroupKey(key)
         if (!marker) continue
-        defaultTypes.add(marker.type)
         if (marker.countryCode) defaultCountries.add(marker.countryCode)
         if (marker.tagKey) defaultTags.add(marker.tagKey)
       }
-      const nextTypes: Set<GeneratedGroupType> = defaultTypes.size > 0
-        ? defaultTypes
-        : settings.autoNodeGroupsEnabled ? new Set<GeneratedGroupType>(['url-test']) : new Set<GeneratedGroupType>()
       setSelectedAutoCountries(defaultCountries)
       setSelectedAutoTags(defaultTags)
-      setSelectedAutoTypes(nextTypes)
-      setAutoNamesIncludeFlag(settings.autoNodeGroupIncludeFlag)
-      setInitialAutoEditor(createAutoEditorSnapshot(defaultCountries, defaultTags, nextTypes, settings.autoNodeGroupIncludeFlag))
+      setInitialAutoEditor(createAutoEditorSnapshot(defaultCountries, defaultTags))
       setAutoError(null)
       setShowAutoModal(true)
     } catch (error) {
@@ -365,6 +355,12 @@ export function Collections() {
         next.delete(result.collection.id)
         return next
       })
+      setPreviewErrors(current => {
+        if (!current[result.collection.id]) return current
+        const next = { ...current }
+        delete next[result.collection.id]
+        return next
+      })
       void previewCollection(result.collection.id).catch(error => {
         setPreviewErrors(current => ({ ...current, [result.collection.id]: (error as Error).message }))
       })
@@ -396,24 +392,26 @@ export function Collections() {
   }))
 
   const applyAutoGenerate = async () => {
-    if (autoSelectionMissingType) {
-      setAutoError(new Error(t('collections.group_type_required')))
-      return
-    }
     setAutoApplying(true)
     setAutoError(null)
     try {
+      const configuredTypes = autoNodeGroupTypes.filter(isGeneratedGroupType)
+      const effectiveTypes: GeneratedGroupType[] = configuredTypes.length > 0
+        ? configuredTypes
+        : (selectedAutoCountries.size > 0 || selectedAutoTags.size > 0 ? ['url-test'] : [])
       const updatedSettings = await api.settings.update(buildAutoNodeGroupSettingsPatch({
-        selectedTypes: [...selectedAutoTypes],
+        selectedTypes: effectiveTypes,
         selectedKeys: buildAutoNodeGroupKeysForSuggestions({
           countryCodes: selectedAutoCountries,
           tagKeys: selectedAutoTags,
-          types: selectedAutoTypes,
+          types: effectiveTypes,
         }),
-        includeFlag: autoNamesIncludeFlag,
+        includeFlag: autoNodeGroupIncludeFlag,
       }))
       applySettings(updatedSettings)
       await Promise.all([fetchCollections(), fetchGroups()])
+      setRequestedPreviewIds(new Set())
+      setPreviewErrors({})
       setShowAutoModal(false)
     } catch (error) {
       setAutoError(error)
@@ -424,10 +422,7 @@ export function Collections() {
   }
 
   const actionButtons = (
-    <>
-      <Button variant="secondary" loading={openingAuto} onClick={() => void openAutoGenerate()}>{t('collections.auto_generate')}</Button>
-      <Button onClick={() => modal.openCreate()} icon={<PlusIcon />}>{t('collections.new')}</Button>
-    </>
+    <Button onClick={() => modal.openCreate()} icon={<PlusIcon />}>{t('collections.new')}</Button>
   )
 
   return (
@@ -539,7 +534,12 @@ export function Collections() {
                   <div id={`collection-preview-${collection.id}`} className={styles.previewPanel}>
                     <PreviewList
                       nodes={previews[collection.id] ?? []}
-                      loading={loadingPreviewIds.has(collection.id) && previews[collection.id] === undefined}
+                      expectedCount={collection.nodeCount}
+                      loading={
+                        previews[collection.id] === undefined
+                        && !previewErrors[collection.id]
+                        && (!requestedPreviewIds.has(collection.id) || loadingPreviewIds.has(collection.id))
+                      }
                       error={previewErrors[collection.id]}
                       onRetry={() => retryPreview(collection.id)}
                       sourceNameById={sourceNameById}
@@ -650,9 +650,9 @@ export function Collections() {
         onClose={() => { setShowAutoModal(false); setAutoError(null) }}
         onSave={applyAutoGenerate}
         saving={autoApplying}
-        saveDisabled={autoSelectionMissingType || nodesLoading}
+        saveDisabled={nodesLoading}
         saveLabel={t('common.apply')}
-        title={t('collections.auto_generate_title')}
+        title={t('collections.configure_auto_scopes')}
         size="lg"
       >
         {autoError != null && <ErrorNotice error={autoError} />}
@@ -660,26 +660,6 @@ export function Collections() {
           <FormSkeleton fields={3} />
         ) : (
           <div className={styles.autoPanel}>
-            <div className={styles.autoSection}>
-              <div className={styles.sectionHeader}>{t('collections.group_type')}</div>
-              <div className={styles.optionListCompact}>
-                {GENERATED_GROUP_TYPES.map(type => (
-                  <CheckboxField
-                    key={type.value}
-                    label={t(type.labelKey)}
-                    checked={selectedAutoTypes.has(type.value)}
-                    onChange={() => toggleAutoType(type.value)}
-                  />
-                ))}
-              </div>
-              <CheckboxField
-                label={t('collections.include_flag')}
-                checked={autoNamesIncludeFlag}
-                onChange={e => setAutoNamesIncludeFlag(e.target.checked)}
-              />
-              {autoSelectionMissingType && <div className={styles.inlineEmpty}>{t('collections.group_type_required')}</div>}
-            </div>
-
             <SuggestionChecklist
               title={t('collections.recognized_countries')}
               emptyText={t('collections.no_recognized_countries')}
@@ -823,15 +803,17 @@ function FilterRow({ filter, index, onChange, onRemove }: {
 }
 
 function PreviewList({
-  nodes, loading, error, onRetry, sourceNameById,
+  nodes, expectedCount, loading, error, onRetry, sourceNameById,
 }: {
   nodes: ProxyNode[]
+  expectedCount: number
   loading: boolean
   error?: string
   onRetry: () => void
   sourceNameById: Record<string, string>
 }) {
   const { t } = useTranslation()
+  const skeletonRows = Math.min(Math.max(expectedCount, 1), 5)
   return (
     <div className={styles.preview}>
       {error ? (
@@ -840,7 +822,30 @@ function PreviewList({
           <button type="button" onClick={onRetry}>{t('collections.preview_retry')}</button>
         </div>
       ) : loading ? (
-        <TableSkeleton rows={3} cols={4} />
+        <div className={styles.previewTableWrap} aria-busy="true">
+          <table className={styles.previewTable}>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>{t('collections.table_node')}</th>
+                <th>{t('collections.table_protocol')}</th>
+                <th>{t('collections.table_address')}</th>
+                <th>{t('collections.table_source')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({ length: skeletonRows }, (_, index) => (
+                <tr key={index}>
+                  <td><Skeleton width="1rem" height="1.05em" /></td>
+                  <td><Skeleton width="72%" height="1.05em" /></td>
+                  <td><Skeleton width="2.5rem" height="1.05em" /></td>
+                  <td><Skeleton width="80%" height="1.05em" /></td>
+                  <td><Skeleton width="60%" height="1.05em" /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : nodes.length === 0 ? (
         <div className={styles.previewEmpty}>{t('collections.preview_empty')}</div>
       ) : (

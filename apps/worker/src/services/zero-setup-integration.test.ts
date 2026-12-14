@@ -145,7 +145,7 @@ function createZeroSetupDb(patch: {
       language: 'zh',
       theme: 'system',
       routing_policy_scenarios: JSON.stringify(
-        patch.routingPolicyScenarios ?? ['ai-development', 'streaming', 'diagnostics'],
+        patch.routingPolicyScenarios ?? ['ai', 'development', 'streaming', 'diagnostics'],
       ),
       routing_outlet_preferences: null,
       export_node_naming_mode: 'smart',

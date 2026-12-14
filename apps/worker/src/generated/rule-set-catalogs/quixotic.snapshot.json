@@ -155,21 +155,31 @@
         "activeForUnmatchedPolicies": ["proxy", "direct"]
       },
       "rules": [
-        "abema",
-        "apple-tv",
-        "bahamut",
-        { "id": "dazn", "name": "DAZN" },
         "disney",
-        { "id": "dmm", "name": "DMM" },
         { "id": "hbo", "name": "HBO" },
-        "hulu",
-        { "id": "mytvsuper", "name": "MyTV Super" },
         "netflix",
-        "niconico",
         { "id": "primevideo", "name": "Prime Video" },
         "spotify",
         "twitch",
         { "id": "youtube", "name": "YouTube" }
+      ]
+    },
+    {
+      "routing": {
+        "category": "streaming",
+        "provisioning": "optional",
+        "order": 60,
+        "activeForUnmatchedPolicies": ["proxy", "direct"]
+      },
+      "rules": [
+        "abema",
+        "apple-tv",
+        "bahamut",
+        { "id": "dazn", "name": "DAZN" },
+        { "id": "dmm", "name": "DMM" },
+        "hulu",
+        { "id": "mytvsuper", "name": "MyTV Super" },
+        "niconico"
       ]
     },
     {

@@ -4,7 +4,7 @@
 .autoSettingsControls { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; }
 .autoTypeRow { display: flex; flex-direction: column; gap: 0.5rem; }
 .autoTypeLabel { font-size: 0.8125rem; font-weight: 500; color: var(--color-text-secondary); }
-.autoTypeOptions, .optionListCompact { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+.autoTypeOptions { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; gap: 1rem; }
 .grid .card { display: flex; width: 100%; min-width: 0; box-sizing: border-box; flex-direction: column; gap: 0.75rem; padding: 1rem 1rem 0.625rem; }
 .cardHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }

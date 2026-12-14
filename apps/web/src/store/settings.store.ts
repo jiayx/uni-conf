@@ -9,7 +9,7 @@ export const DEFAULT_SETTINGS_STATE: AppSettings = {
   theme: 'system',
   unmatchedTrafficPolicy: 'proxy',
   routingPolicyScenarios: [...DEFAULT_ROUTING_POLICY_SCENARIOS],
-  exportNodeNamingMode: 'smart',
+  exportNodeNamingMode: 'original',
   dnsRealIpDomains: [],
   enableAutoRefresh: true,
   autoRefreshInterval: DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
@@ -65,10 +65,25 @@ export const useSettingsStore = create<SettingsState>()(
 
       applyTheme: (theme) => {
         const html = document.documentElement
-        if (theme === 'system') {
+        const prev = html.getAttribute('data-theme')
+        const next = theme === 'system' ? null : theme
+        if (prev === next) return
+
+        html.classList.add('theme-switching')
+        if (next === null) {
           html.removeAttribute('data-theme')
         } else {
-          html.setAttribute('data-theme', theme)
+          html.setAttribute('data-theme', next)
+        }
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          window.getComputedStyle(html).getPropertyValue('background-color')
+        }
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            html.classList.remove('theme-switching')
+          })
+        } else {
+          html.classList.remove('theme-switching')
         }
       },
 

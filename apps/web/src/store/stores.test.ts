@@ -161,11 +161,34 @@ describe('Zustand API stores', () => {
 })
 
 describe('settings store', () => {
-  it('applies theme attributes', () => {
+  it('applies theme attributes and suppresses transitions across switch frame', async () => {
     const state = useSettingsStore.getState()
+    document.documentElement.removeAttribute('data-theme')
+    document.documentElement.classList.remove('theme-switching')
+
     state.applyTheme('dark')
     expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(document.documentElement.classList.contains('theme-switching')).toBe(true)
+
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve())
+    })
+    expect(document.documentElement.classList.contains('theme-switching')).toBe(false)
+
+    state.applyTheme('light')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.classList.contains('theme-switching')).toBe(true)
+
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve())
+    })
+    expect(document.documentElement.classList.contains('theme-switching')).toBe(false)
+
     state.applyTheme('system')
     expect(document.documentElement).not.toHaveAttribute('data-theme')
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve())
+    })
+    expect(document.documentElement.classList.contains('theme-switching')).toBe(false)
   })
 })

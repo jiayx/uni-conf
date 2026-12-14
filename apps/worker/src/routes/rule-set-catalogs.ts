@@ -29,10 +29,13 @@ app.post('/refresh', async (c) => {
 app.get('/quixotic', async (c) => {
   try {
     const current = await getRuleSetCatalogSnapshot(c.env.KV)
-    const refreshed = await refreshRuleSetCatalogSnapshotIfDue(c.env).catch(() => null)
-    const snapshot = refreshed ?? current
-    const catalog = snapshot.catalogs.find(item => item.id === 'quixotic')
+    const catalog = current.catalogs.find(item => item.id === 'quixotic')
     if (!catalog) throw new Error('Quixotic catalog is unavailable')
+    try {
+      c.executionCtx.waitUntil(refreshRuleSetCatalogSnapshotIfDue(c.env).catch(() => null))
+    } catch {
+      // No ExecutionContext in unit test environments.
+    }
     return c.json({ success: true, data: catalog })
   } catch (error) {
     return c.json({

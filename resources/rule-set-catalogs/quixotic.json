@@ -157,17 +157,9 @@
     },
     {
       "ids": [
-        "abema",
-        "apple-tv",
-        "bahamut",
-        "dazn",
         "disney",
-        "dmm",
         "hbo",
-        "hulu",
-        "mytvsuper",
         "netflix",
-        "niconico",
         "primevideo",
         "spotify",
         "twitch",
@@ -176,6 +168,21 @@
       "category": "streaming",
       "target": "Streaming",
       "provisioning": "scenario",
+      "sortOrder": 60
+    },
+    {
+      "ids": [
+        "abema",
+        "apple-tv",
+        "bahamut",
+        "dazn",
+        "dmm",
+        "hulu",
+        "mytvsuper",
+        "niconico"
+      ],
+      "category": "streaming",
+      "provisioning": "optional",
       "sortOrder": 60
     },
     {

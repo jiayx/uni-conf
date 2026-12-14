@@ -8,7 +8,7 @@
 }
 
 @media (max-width: 768px) {
-  .overlay { display: block; position: fixed; inset: 0; background: var(--overlay-bg); z-index: 99; animation: fadeIn var(--transition-fast); }
+  .overlay { display: block; position: fixed; inset: 0; background: var(--overlay-bg); z-index: 99; animation: fadeIn 150ms ease; }
   .mobileHeader {
     display: flex;
     align-items: center;
@@ -38,4 +38,9 @@
     letter-spacing: -0.02em;
   }
   .mainContent { padding: 1rem max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }

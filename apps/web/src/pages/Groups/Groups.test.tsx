@@ -26,6 +26,7 @@ outlet.outletRef = 'global:node-select'
 outlet.collectionIds = ['collection-1']
 const groups: ProxyGroup[] = [
   makeGroup(RULE_TARGET_FOUNDATION_GROUP_IDS[0]!, 'PROXY', true, [outlet.id]),
+  makeGroup('builtin-direct', 'DIRECT', true, []),
   outlet,
   makeGroup('builtin-ai', 'AI', true, [outlet.id]),
   makeGroup('custom-one', 'Custom One', false, []),
@@ -36,7 +37,7 @@ const settings: AppSettings = {
   language: 'en',
   theme: 'system',
   unmatchedTrafficPolicy: 'proxy',
-  routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
+  routingPolicyScenarios: ['ai', 'development', 'streaming', 'diagnostics'],
   exportNodeNamingMode: 'smart',
   enableAutoRefresh: true,
   dnsRealIpDomains: [],
@@ -89,6 +90,20 @@ vi.mock('@/lib/api', async () => {
             createdAt: '2026-01-01T00:00:00.000Z',
             updatedAt: '2026-01-01T00:00:00.000Z',
           },
+          {
+            id: 'rs-cn-1',
+            name: 'China Domain',
+            url: 'https://example.com/cn.list',
+            format: 'text',
+            behavior: 'domain',
+            sourceOverrides: {},
+            targetGroupId: 'builtin-direct',
+            updateInterval: 24,
+            enabled: true,
+            sortOrder: 800,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
         ]),
       },
     },
@@ -117,6 +132,7 @@ describe('Groups information hierarchy', () => {
     }))
     expect(document.querySelector('[aria-pressed="true"]')).toBeInTheDocument()
     expect(await screen.findByRole('link', { name: '1 rule sets' })).toHaveAttribute('href', '/rules?tab=sets&group=builtin-ai')
+    expect(screen.getByRole('link', { name: 'View direct rules (1)' })).toHaveAttribute('href', '/rules?tab=sets&group=builtin-direct')
   })
 
   it('hides health-check fields when creating a select group and shows them for url-test', async () => {

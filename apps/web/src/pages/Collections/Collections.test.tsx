@@ -22,13 +22,26 @@ const mocks = vi.hoisted(() => ({
     language: 'en',
     theme: 'system',
     unmatchedTrafficPolicy: 'proxy',
-    routingPolicyScenarios: ['ai-development'],
+    routingPolicyScenarios: ['ai'],
     exportNodeNamingMode: 'smart',
     dnsRealIpDomains: [],
     enableAutoRefresh: true,
     autoRefreshInterval: 240,
     autoNodeGroupsEnabled: true,
     autoNodeGroupTypes: ['url-test'],
+    autoNodeGroupIncludeFlag: true,
+  } as AppSettings)),
+  updateSettings: vi.fn(async () => ({
+    language: 'en',
+    theme: 'system',
+    unmatchedTrafficPolicy: 'proxy',
+    routingPolicyScenarios: ['ai'],
+    exportNodeNamingMode: 'smart',
+    dnsRealIpDomains: [],
+    enableAutoRefresh: true,
+    autoRefreshInterval: 240,
+    autoNodeGroupsEnabled: true,
+    autoNodeGroupTypes: ['url-test', 'select'],
     autoNodeGroupIncludeFlag: true,
   } as AppSettings)),
   updateWithGroup: vi.fn(async () => ({
@@ -72,6 +85,7 @@ vi.mock('@/lib/api', async () => {
       settings: {
         ...actual.api.settings,
         get: mocks.getSettings,
+        update: mocks.updateSettings,
       },
       collections: {
         ...actual.api.collections,
@@ -160,6 +174,61 @@ describe('Collections node previews', () => {
     expect(within(editor).getByRole('alert')).toHaveTextContent('Unsaved changes')
     expect(name).toHaveValue('Draft Work Nodes')
     await user.click(within(editor).getByRole('button', { name: 'Continue editing' }))
+  })
+
+  it('re-fetches expanded auto group previews after toggling auto group types', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><Collections /></MemoryRouter>)
+
+    const hkToggle = await screen.findByRole('button', { name: 'Toggle node preview for HK Auto' })
+    await user.click(hkToggle)
+    await waitFor(() => expect(mocks.previewCollection).toHaveBeenCalledTimes(1))
+    expect(mocks.previewCollection).toHaveBeenCalledWith('auto-hk')
+
+    const manualSelectCheckbox = screen.getByRole('checkbox', { name: 'Manual Select' })
+    await waitFor(() => expect(manualSelectCheckbox).toBeEnabled())
+    await user.click(manualSelectCheckbox)
+
+    await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mocks.previewCollection).toHaveBeenCalledTimes(2))
+    expect(mocks.previewCollection).toHaveBeenLastCalledWith('auto-hk')
+  })
+
+  it('matches preview skeleton row count to collection nodeCount while loading', async () => {
+    const user = userEvent.setup()
+    let resolvePreview: () => void = () => {}
+    mocks.previewCollection.mockImplementationOnce(
+      () => new Promise(resolve => { resolvePreview = () => resolve([]) }),
+    )
+    collections[3] = makeCollection('manual-1', 'Work Nodes', 1)
+    try {
+      render(<MemoryRouter><Collections /></MemoryRouter>)
+
+      await user.click(await screen.findByRole('button', { name: 'Toggle node preview for Work Nodes' }))
+      const panel = document.getElementById('collection-preview-manual-1')!
+      expect(within(panel).getByRole('table')).toBeInTheDocument()
+      expect(panel.querySelectorAll('tbody tr')).toHaveLength(1)
+      expect(within(panel).queryByText('No nodes match this group.')).not.toBeInTheDocument()
+      resolvePreview()
+      await waitFor(() => expect(within(panel).getByText('No nodes match this group.')).toBeInTheDocument())
+    } finally {
+      collections[3] = makeCollection('manual-1', 'Work Nodes', 2)
+    }
+  })
+
+  it('opens auto scope configuration without duplicating header button or type/flag toggles', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><Collections /></MemoryRouter>)
+
+    expect(screen.queryByRole('button', { name: 'Auto Generate' })).not.toBeInTheDocument()
+
+    await user.click(await screen.findByRole('button', { name: 'Configure countries & tags' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Configure countries & tags' })
+    expect(within(dialog).queryByRole('checkbox', { name: 'URL Test' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('checkbox', { name: 'Manual Select' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('checkbox', { name: /flag emoji/i })).not.toBeInTheDocument()
+    expect(within(dialog).getByText('Recognized Countries/Regions')).toBeInTheDocument()
+    expect(within(dialog).getByText('Recognized Tag Pools')).toBeInTheDocument()
   })
 })
 

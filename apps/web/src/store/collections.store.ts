@@ -23,8 +23,11 @@ export const useCollectionsStore = create<CollectionsState>((set, get) => ({
   loading: false,
   error: null,
   fetchCollections: async () => {
-    set({ previews: {} })
-    await runFetch(set, 'collections', () => api.collections.list())
+    await runFetch(set, 'collections', async () => {
+      const items = await api.collections.list()
+      set({ previews: {} })
+      return items
+    })
   },
   addCollection: async (data) => {
     const collection = await api.collections.create(data)

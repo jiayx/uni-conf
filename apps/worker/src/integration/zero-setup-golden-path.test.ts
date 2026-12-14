@@ -544,7 +544,7 @@ rule-providers:
       request('/api/settings', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ exportNodeNamingMode: 'region_sequence' }),
+        body: JSON.stringify({ exportNodeNamingMode: 'smart' }),
       }),
     ])
     expect(languageResponse.status).toBe(200)
@@ -556,7 +556,7 @@ rule-providers:
     expect(concurrentSettings.data).toMatchObject({
       language: 'en',
       routingPolicyScenarios: ['streaming', 'communication', 'platform'],
-      exportNodeNamingMode: 'region_sequence',
+      exportNodeNamingMode: 'smart',
     })
 
     const sameScenarios = await request('/api/settings', {
@@ -566,17 +566,17 @@ rule-providers:
     })
     expect(sameScenarios.status).toBe(200)
     await expect(sameScenarios.json()).resolves.toMatchObject({
-      data: { routingPolicyScenarios: ['streaming', 'communication', 'platform'], exportNodeNamingMode: 'region_sequence' },
+      data: { routingPolicyScenarios: ['streaming', 'communication', 'platform'], exportNodeNamingMode: 'smart' },
     })
 
     const changedScenarios = await request('/api/settings', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'] }),
+      body: JSON.stringify({ routingPolicyScenarios: ['ai', 'development', 'streaming', 'diagnostics'] }),
     })
     expect(changedScenarios.status).toBe(200)
     await expect(changedScenarios.json()).resolves.toMatchObject({
-      data: { routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'], exportNodeNamingMode: 'region_sequence' },
+      data: { routingPolicyScenarios: ['ai', 'development', 'streaming', 'diagnostics'], exportNodeNamingMode: 'smart' },
     })
   }, 30000)
 

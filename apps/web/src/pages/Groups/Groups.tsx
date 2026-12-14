@@ -135,6 +135,15 @@ export function Groups() {
     }
     return counts
   }, [remoteRuleSets])
+  const modeBaseGroupId = unmatchedTrafficPolicy === 'direct' ? 'builtin-proxy' : 'builtin-direct'
+  const modeTargetGroupId = useMemo(
+    () => groups.find(group => group.id === modeBaseGroupId || group.id.endsWith(`:${modeBaseGroupId}`))?.id ?? modeBaseGroupId,
+    [groups, modeBaseGroupId],
+  )
+  const modeRuleSetCount = useMemo(
+    () => remoteRuleSets.filter(set => set.enabled && (set.targetOverrideGroupId || set.targetGroupId) === modeTargetGroupId).length,
+    [modeTargetGroupId, remoteRuleSets],
+  )
 
   const { openEdit: openModalEdit } = modal
   const openEdit = useCallback((group: ProxyGroup) => {
@@ -293,7 +302,17 @@ export function Groups() {
       <section className={styles.basePolicyBar}>
         <div className={styles.basePolicyCopy}>
           <div className={styles.templateTitle}>{t('groups.base_policy_title')}</div>
-          <div className={styles.templateMeta}>{t(`groups.base_policy_${unmatchedTrafficPolicy}_desc`)}</div>
+          <div className={styles.basePolicyMeta}>
+            <span>{t(`groups.base_policy_${unmatchedTrafficPolicy}_desc`)}</span>
+            {modeRuleSetCount > 0 && (
+              <Link
+                className={styles.ruleSetLink}
+                to={`/rules?tab=sets&group=${encodeURIComponent(modeTargetGroupId)}`}
+              >
+                {t(`groups.base_policy_${unmatchedTrafficPolicy}_list`, { count: modeRuleSetCount })}
+              </Link>
+            )}
+          </div>
         </div>
         <div className={styles.basePolicyToggle} role="group" aria-label={t('groups.base_policy_title')}>
           {(['proxy', 'direct'] as const).map(policy => (

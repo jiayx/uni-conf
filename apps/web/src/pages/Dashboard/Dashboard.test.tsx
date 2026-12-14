@@ -26,16 +26,29 @@ vi.mock('@/lib/api', async () => {
 
 const stats: DashboardStats = {
   sourceCount: 1,
-  nodeCount: 1,
-  enabledNodeCount: 1,
+  nodeCount: 4,
+  enabledNodeCount: 2,
   collectionCount: 1,
   groupCount: 1,
   ruleCount: 1,
+  enabledRemoteRuleSetCount: 3,
   exportConfigCount: 1,
   defaultExportToken: 'token-1',
   defaultExportName: 'UniConf',
   defaultExportFormat: 'mihomo',
   defaultExportEnabled: true,
+  unmatchedTrafficPolicy: 'proxy',
+  activeScenarioCount: 2,
+  sources: [
+    {
+      id: 'src-1',
+      name: 'Primary Airport',
+      type: 'url',
+      enabled: true,
+      nodeCount: 4,
+      lastUpdated: '2026-07-18T02:00:00.000Z',
+    },
+  ],
 }
 
 describe('Dashboard', () => {
@@ -97,13 +110,44 @@ describe('Dashboard', () => {
     expect(api.dashboard.stats).toHaveBeenCalledTimes(1)
   })
 
-  it('links stat cards to their corresponding pages and exposes quick shortcuts', async () => {
+  it('links metric tiles to their corresponding pages, renders compact panels, and exposes quick shortcuts', async () => {
+    vi.mocked(api.dashboard.stats).mockResolvedValue({
+      ...stats,
+      sources: [
+        ...stats.sources!,
+        {
+          id: 'src-2',
+          name: 'Backup Sub',
+          type: 'url',
+          enabled: false,
+          nodeCount: 0,
+        },
+        {
+          id: 'src-3',
+          name: 'Broken Sub',
+          type: 'url',
+          enabled: true,
+          nodeCount: 2,
+          lastRefreshError: 'timeout',
+        },
+      ],
+    })
     render(<MemoryRouter><Dashboard /></MemoryRouter>)
 
-    expect(await screen.findByRole('link', { name: /Sources/ })).toHaveAttribute('href', '/sources')
+    expect(await screen.findByRole('link', { name: /Active Nodes/ })).toHaveAttribute('href', '/nodes')
+    expect(screen.getByRole('link', { name: /Sources/ })).toHaveAttribute('href', '/sources')
     expect(screen.getByRole('link', { name: /Node Groups/ })).toHaveAttribute('href', '/collections')
     expect(screen.getByRole('link', { name: /Routing Policy/ })).toHaveAttribute('href', '/groups')
     expect(screen.getByRole('link', { name: /Rules/ })).toHaveAttribute('href', '/rules')
+    expect(screen.getByRole('link', { name: 'Manage all' })).toHaveAttribute('href', '/sources')
+    expect(screen.getByRole('link', { name: 'Configure' })).toHaveAttribute('href', '/groups')
+    expect(screen.getByRole('link', { name: 'UniConf' })).toHaveAttribute('href', '/export')
+    expect(screen.getByText('Primary Airport')).toBeInTheDocument()
+    expect(screen.getByText('Disabled')).toBeInTheDocument()
+    expect(screen.getByText('Error')).toBeInTheDocument()
+    expect(screen.getByText('Default proxy')).toBeInTheDocument()
+    expect(screen.getByText('2 active')).toBeInTheDocument()
+    expect(screen.getByText('1 rules / 3 rule sets')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refresh subscriptions' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add rule' })).toBeInTheDocument()
   })

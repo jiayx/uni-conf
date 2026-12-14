@@ -907,17 +907,18 @@ export const FOUNDATION_POLICY_GROUP_NAMES = [
 ] as const
 
 export const ROUTING_POLICY_SCENARIOS: RoutingPolicyScenario[] = [
-  { id: 'ai-development', groupNames: ['AI', 'GitHub', 'Google', 'Microsoft', 'Developer'] },
+  { id: 'ai', groupNames: ['AI'] },
+  { id: 'development', groupNames: ['GitHub'] },
   { id: 'streaming', groupNames: ['Streaming'] },
   { id: 'communication', groupNames: ['Social'] },
   { id: 'gaming', groupNames: ['Gaming'] },
   { id: 'finance', groupNames: ['Crypto'] },
   { id: 'brokerage', groupNames: ['Broker'] },
   { id: 'diagnostics', groupNames: ['Speedtest'] },
-  { id: 'platform', groupNames: ['Apple'] },
+  { id: 'platform', groupNames: ['Apple', 'Microsoft', 'Google'] },
 ]
 
-export const DEFAULT_ROUTING_POLICY_SCENARIOS: RoutingPolicyScenarioId[] = ['ai-development', 'streaming', 'diagnostics']
+export const DEFAULT_ROUTING_POLICY_SCENARIOS: RoutingPolicyScenarioId[] = ['ai', 'development', 'streaming', 'diagnostics']
 export const ALL_ROUTING_POLICY_SCENARIO_IDS: RoutingPolicyScenarioId[] = ROUTING_POLICY_SCENARIOS.map((s) => s.id)
 
 export function buildRoutingPolicyScenarioGroupNames(scenarioIds: RoutingPolicyScenarioId[]): string[] {
