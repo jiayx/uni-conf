@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Card } from '@/components/ui/Card/Card'
 import { Button } from '@/components/ui/Button/Button'
 import { Input } from '@/components/ui/Input/Input'
-import { api, UnauthorizedError } from '@/lib/api'
-import { setStoredApiKey } from '@/lib/auth'
+import { api, onUnauthorized, UnauthorizedError } from '@/lib/api'
+import { clearStoredApiKey, setStoredApiKey } from '@/lib/auth'
 import styles from './AuthGate.module.css'
 
 type GateStatus = 'checking' | 'unlocked' | 'locked'
@@ -17,6 +17,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
+    return onUnauthorized(() => {
+      clearStoredApiKey()
+      setError(t('auth.session_expired'))
+      setStatus('locked')
+    })
+  }, [t])
+
+  useEffect(() => {
     let cancelled = false
     api.auth
       .check()
@@ -26,9 +34,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
       })
       .catch((e) => {
         if (cancelled) return
-        // Only gate on an explicit 401; other errors (e.g. worker unreachable)
-        // shouldn't lock the user out of an otherwise-loaded app.
-        setStatus(e instanceof UnauthorizedError ? 'locked' : 'unlocked')
+        if (e instanceof UnauthorizedError) {
+          clearStoredApiKey()
+          setStatus('locked')
+        } else {
+          // Only gate on an explicit 401; other errors (e.g. worker unreachable)
+          // shouldn't lock the user out of an otherwise-loaded app.
+          setStatus('unlocked')
+        }
       })
     return () => {
       cancelled = true
@@ -37,19 +50,41 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
-    if (!key.trim()) return
+    const trimmed = key.trim()
+    if (!trimmed) return
     setSubmitting(true)
     setError(null)
-    setStoredApiKey(key.trim())
     api.auth
-      .check()
-      .then(() => api.system.initialize())
-      .then(() => setStatus('unlocked'))
-      .catch(() => setError(t('auth.invalid_key')))
+      .check(trimmed)
+      .then(() => {
+        setStoredApiKey(trimmed)
+        return api.system.initialize()
+      })
+      .then(() => {
+        setKey('')
+        setStatus('unlocked')
+      })
+      .catch((err) => {
+        if (err instanceof UnauthorizedError) {
+          clearStoredApiKey()
+          setError(t('auth.invalid_key'))
+        } else {
+          setError(t('auth.network_error'))
+        }
+      })
       .finally(() => setSubmitting(false))
   }
 
-  if (status === 'checking') return null
+  if (status === 'checking') {
+    return (
+      <div className={styles.page} aria-busy="true" aria-label={t('common.loading')}>
+        <div className={styles.loadingState}>
+          <img src="/favicon.svg?v=13" alt="" width="36" height="36" />
+          <span className={styles.spinner} aria-hidden="true" />
+        </div>
+      </div>
+    )
+  }
 
   if (status === 'locked') {
     return (

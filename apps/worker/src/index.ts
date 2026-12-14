@@ -112,12 +112,6 @@ app.notFound(c => c.json({ success: false, error: 'Not found' }, 404))
 
 app.onError((err, c) => {
   if (err instanceof HTTPException) return c.json({ success: false, error: err.message }, err.status)
-  if (err.message.includes('export_rule_reference')) {
-    return c.json({ success: false, error: '请先在导出档案中移除对该规则或规则集的引用', code: 'export_rule_reference' }, 409)
-  }
-  if (err.message.includes('missing_export_rule')) {
-    return c.json({ success: false, error: '所选规则或规则集已不存在，请刷新后重新选择', code: 'missing_export_rule' }, 409)
-  }
   logEvent('worker_error', {
     requestId: c.get('requestId'),
     method: c.req.method,

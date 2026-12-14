@@ -1,32 +1,65 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import { DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES, DEFAULT_ROUTING_POLICY_SCENARIOS } from '@uni-conf/shared'
 import type { AppSettings, ThemePreference } from '@uni-conf/types'
+import { getActiveWorkspaceId } from '@/lib/workspace'
+
+export const DEFAULT_SETTINGS_STATE: AppSettings = {
+  language: 'zh',
+  theme: 'system',
+  unmatchedTrafficPolicy: 'proxy',
+  routingPolicyScenarios: [...DEFAULT_ROUTING_POLICY_SCENARIOS],
+  exportNodeNamingMode: 'smart',
+  dnsRealIpDomains: [],
+  enableAutoRefresh: true,
+  autoRefreshInterval: DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
+  autoNodeGroupsEnabled: true,
+  autoNodeGroupTypes: ['url-test'],
+  autoNodeGroupIncludeFlag: true,
+}
+
+const workspaceScopedStorage: StateStorage = {
+  getItem: (name) => {
+    try {
+      return localStorage.getItem(`${name}:${getActiveWorkspaceId()}`)
+    } catch {
+      return null
+    }
+  },
+  setItem: (name, value) => {
+    try {
+      localStorage.setItem(`${name}:${getActiveWorkspaceId()}`, value)
+    } catch {
+      // Ignore storage quota or private mode errors.
+    }
+  },
+  removeItem: (name) => {
+    try {
+      localStorage.removeItem(`${name}:${getActiveWorkspaceId()}`)
+    } catch {
+      // Ignore storage errors.
+    }
+  },
+}
 
 interface SettingsState extends AppSettings {
   applySettings: (settings: AppSettings) => void
   applyTheme: (theme: ThemePreference) => void
+  reset: () => void
 }
 
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, get) => ({
-      language: 'zh',
-      theme: 'system',
-      unmatchedTrafficPolicy: 'proxy',
-      routingPolicyScenarios: [...DEFAULT_ROUTING_POLICY_SCENARIOS],
-      exportNodeNamingMode: 'smart',
-      dnsRealIpDomains: [],
-      showCompatibilityWarnings: true,
-      ruleSetConversionPolicy: 'compatible',
-      enableAutoRefresh: true,
-      autoRefreshInterval: DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
-      autoNodeGroupsEnabled: true,
-      autoNodeGroupTypes: ['url-test'],
-      autoNodeGroupIncludeFlag: true,
+      ...DEFAULT_SETTINGS_STATE,
 
       applySettings: (settings) => {
-        set(settings)
+        set({
+          ...DEFAULT_SETTINGS_STATE,
+          ...settings,
+          routingOutletPreferences: settings.routingOutletPreferences,
+          autoNodeGroupKeys: settings.autoNodeGroupKeys,
+        })
         get().applyTheme(settings.theme)
       },
 
@@ -38,7 +71,20 @@ export const useSettingsStore = create<SettingsState>()(
           html.setAttribute('data-theme', theme)
         }
       },
+
+      reset: () => {
+        set({
+          ...DEFAULT_SETTINGS_STATE,
+          routingPolicyScenarios: [...DEFAULT_ROUTING_POLICY_SCENARIOS],
+          routingOutletPreferences: undefined,
+          autoNodeGroupKeys: undefined,
+        })
+        get().applyTheme(DEFAULT_SETTINGS_STATE.theme)
+      },
     }),
-    { name: 'uni-conf-settings' }
-  )
+    {
+      name: 'uni-conf-settings',
+      storage: createJSONStorage(() => workspaceScopedStorage),
+    },
+  ),
 )

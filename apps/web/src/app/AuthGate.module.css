@@ -47,6 +47,27 @@
   gap: 0.75rem;
 }
 
+.loadingState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.spinner {
+  width: 28px;
+  height: 28px;
+  border: 2.5px solid var(--color-border);
+  border-top-color: var(--color-accent);
+  border-radius: var(--radius-full);
+  animation: spin 0.75s linear infinite;
+}
+
+.loadingText {
+  font-size: 0.875rem;
+}
+
 @media (max-width: 768px) {
   .page { min-height: 100dvh; padding: 1rem; }
   .card { padding: 1.25rem; }

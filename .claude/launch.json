@@ -2,15 +2,9 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "web",
+      "name": "dev",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["--filter", "web", "exec", "vite", "--port", "5180", "--strictPort"],
-      "port": 5180
-    },
-    {
-      "name": "worker",
-      "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["dev:worker"],
+      "runtimeArgs": ["dev"],
       "port": 8787
     }
   ]

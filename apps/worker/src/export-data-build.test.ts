@@ -31,10 +31,6 @@ describe('buildExportData', () => {
       format: 'mihomo',
       token: 'token',
       enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: ['builtin-ai'],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     } satisfies ExportConfig);
@@ -62,10 +58,6 @@ describe('buildExportData', () => {
       format: 'mihomo',
       token: 'token',
       enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: ['builtin-ai'],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     } satisfies ExportConfig);

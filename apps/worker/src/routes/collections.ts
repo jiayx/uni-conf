@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import type { Env } from '../types'
 import { mapCollection, mapGroup, mapNode, newId, now } from '../db/helpers'
-import type { NodeCollection, NodeCollectionSummary, NodeFilter, NodeRename, ProxyGroup, ProxyNode } from '@uni-conf/types'
+import type { NodeCollection, NodeCollectionSummary, NodeFilter, ProxyGroup, ProxyNode } from '@uni-conf/types'
 import { AUTO_NODE_GROUP_PREFIX, DEFAULT_HEALTH_CHECK, DEFAULT_NODE_POOL_PREFIX, isPlainRecord } from '@uni-conf/shared'
 import { ensureZeroSetupDefaults } from '../services/zero-setup'
 import { enabledNodeRowsQuery } from '../services/enabled-node-rows'
@@ -20,7 +20,6 @@ import { requestWorkspaceId } from '../services/workspaces'
 const app = new Hono<{ Bindings: Env }>()
 const FILTER_FIELDS = new Set<NodeFilter['field']>(['name', 'server', 'protocol', 'country', 'countryCode', 'tag', 'sourceId'])
 const FILTER_OPERATORS = new Set<NodeFilter['operator']>(['contains', 'not_contains', 'regex', 'not_regex', 'equals', 'not_equals', 'in', 'not_in'])
-const RENAME_TYPES = new Set<NodeRename['type']>(['replace', 'regex', 'prefix', 'suffix', 'strip_emoji', 'standardize_country', 'auto_number'])
 const DEDUP_STRATEGIES = new Set<NodeCollection['dedup']>(['name', 'server_port', 'protocol_server_port', 'full_config'])
 const SORT_STRATEGIES = new Set<NodeCollection['sort']>(['country', 'name', 'source', 'protocol', 'manual'])
 const LINKED_GROUP_TYPES = new Set<ProxyGroup['type']>(['select', 'url-test', 'fallback'])
@@ -202,14 +201,9 @@ app.delete('/:id', async (c) => {
     return c.json({ success: false, error: 'System node groups are managed automatically' }, 409)
   }
 
-  const [groupRows, exportRows] = await Promise.all([
-    c.env.DB.prepare('SELECT id, name, is_builtin, collection_ids FROM groups WHERE workspace_id = ?')
-      .bind(workspaceId)
-      .all<{ id: string; name: string; is_builtin: number; collection_ids: string | null }>(),
-    c.env.DB.prepare('SELECT id, name, include_collection_ids FROM export_configs WHERE workspace_id = ?')
-      .bind(workspaceId)
-      .all<{ id: string; name: string; include_collection_ids: string | null }>(),
-  ])
+  const groupRows = await c.env.DB.prepare('SELECT id, name, is_builtin, collection_ids FROM groups WHERE workspace_id = ?')
+    .bind(workspaceId)
+    .all<{ id: string; name: string; is_builtin: number; collection_ids: string | null }>()
 
   const referencingGroups = groupRows.results.filter(g => parseStoredIdList(g.collection_ids).includes(id))
   const nonDedicatedGroups = referencingGroups.filter(g => Boolean(g.is_builtin) || parseStoredIdList(g.collection_ids).length !== 1)
@@ -219,13 +213,6 @@ app.delete('/:id', async (c) => {
       dependency: { type: 'policy-group' as const, id: group.id, name: group.name || group.id },
       remediation: { target: 'groups' as const, id: group.id },
     })),
-    ...exportRows.results
-      .filter(config => parseStoredIdList(config.include_collection_ids).includes(id))
-      .map(config => ({
-        error: `node group is included by export profile: ${config.name || config.id}`,
-        dependency: { type: 'export-profile' as const, id: config.id, name: config.name || config.id },
-        remediation: { target: 'export' as const, id: config.id },
-      })),
   ]
   for (const group of referencingGroups.filter(g => !nonDedicatedGroups.includes(g))) {
     const groupBlockers = await findGroupDeleteBlockers(c.env.DB, group.id, workspaceId)
@@ -278,10 +265,8 @@ type CollectionWriteValidation =
       sourceIds?: string[]
       nodeIds?: string[]
       filters?: NodeFilter[]
-      renames?: NodeRename[]
       dedup?: NodeCollection['dedup']
       sort?: NodeCollection['sort']
-      sortCountryOrder?: string[] | null
       enabled?: boolean
       notes?: string | null
     }
@@ -315,13 +300,9 @@ export function validateCollectionWrite(
   if (!sourceIds.valid) return sourceIds
   const nodeIds = normalizeIdList(body.nodeIds, 'nodeIds')
   if (!nodeIds.valid) return nodeIds
-  const sortCountryOrder = normalizeIdList(body.sortCountryOrder, 'sortCountryOrder')
-  if (!sortCountryOrder.valid) return sortCountryOrder
 
   const filters = normalizeFilters(body.filters)
   if (!filters.valid) return filters
-  const renames = normalizeRenames(body.renames)
-  if (!renames.valid) return renames
 
   if (body.dedup !== undefined && !DEDUP_STRATEGIES.has(body.dedup)) return { valid: false, error: 'invalid dedup strategy' }
   if (body.sort !== undefined && !SORT_STRATEGIES.has(body.sort)) return { valid: false, error: 'invalid sort strategy' }
@@ -335,10 +316,8 @@ export function validateCollectionWrite(
     sourceIds: sourceIds.value,
     nodeIds: nodeIds.value,
     filters: filters.value,
-    renames: renames.value,
     dedup: options.create ? body.dedup ?? 'name' : body.dedup,
     sort: options.create ? body.sort ?? 'country' : body.sort,
-    sortCountryOrder: body.sortCountryOrder !== undefined ? sortCountryOrder.value ?? [] : undefined,
     enabled: options.create ? body.enabled !== false : body.enabled,
     notes: body.notes !== undefined ? normalizeOptionalText(body.notes) ?? null : undefined,
   }
@@ -382,15 +361,13 @@ function prepareCollectionInsert(
 ) {
   return db.prepare(
     `INSERT INTO collections (id, name, source_ids, node_ids, filters, renames, dedup, sort, sort_country_order, enabled, notes, created_at, updated_at, workspace_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, '[]', ?, ?, NULL, ?, ?, ?, ?, ?)`,
   ).bind(
     id, validation.name,
     JSON.stringify(validation.sourceIds ?? []),
     JSON.stringify(validation.nodeIds ?? []),
     JSON.stringify(validation.filters ?? []),
-    JSON.stringify(validation.renames ?? []),
     validation.dedup, validation.sort,
-    validation.sortCountryOrder ? JSON.stringify(validation.sortCountryOrder) : null,
     validation.enabled ? 1 : 0, validation.notes ?? null, ts, ts, workspaceId,
   )
 }
@@ -405,8 +382,8 @@ function prepareCollectionUpdate(
 ) {
   return db.prepare(
     `UPDATE collections SET
-      name = ?, source_ids = ?, node_ids = ?, filters = ?, renames = ?,
-      dedup = ?, sort = ?, sort_country_order = ?, enabled = ?, notes = ?, updated_at = ?,
+      name = ?, source_ids = ?, node_ids = ?, filters = ?, renames = '[]',
+      dedup = ?, sort = ?, sort_country_order = NULL, enabled = ?, notes = ?, updated_at = ?,
       empty_selection = CASE WHEN source_ids != ?2 OR node_ids != ?3 THEN 0 ELSE empty_selection END
      WHERE id = ? AND workspace_id = ?`,
   ).bind(
@@ -414,10 +391,8 @@ function prepareCollectionUpdate(
     validation.sourceIds !== undefined ? JSON.stringify(validation.sourceIds) : existing.source_ids,
     validation.nodeIds !== undefined ? JSON.stringify(validation.nodeIds) : existing.node_ids,
     validation.filters !== undefined ? JSON.stringify(validation.filters) : existing.filters,
-    validation.renames !== undefined ? JSON.stringify(validation.renames) : existing.renames,
     validation.dedup ?? existing.dedup,
     validation.sort ?? existing.sort,
-    validation.sortCountryOrder !== undefined ? JSON.stringify(validation.sortCountryOrder) : existing.sort_country_order,
     validation.enabled !== undefined ? (validation.enabled ? 1 : 0) : existing.enabled,
     validation.notes !== undefined ? validation.notes : existing.notes,
     ts, id, workspaceId,
@@ -488,37 +463,6 @@ function normalizeFilterValue(
   return items.length === 0
     ? { valid: false, error: 'filter value is required' }
     : { valid: true, value: [...new Set(items)] }
-}
-
-function normalizeRenames(value: unknown): { valid: true; value?: NodeRename[] } | { valid: false; error: string } {
-  if (value === undefined) return { valid: true }
-  if (!Array.isArray(value)) return { valid: false, error: 'renames must be an array' }
-
-  const renames: NodeRename[] = []
-  for (const [index, rename] of value.entries()) {
-    if (!rename || typeof rename !== 'object') return { valid: false, error: `invalid rename at index ${index}` }
-    const item = rename as Partial<NodeRename>
-    const booleanError = validateOptionalBooleanFields(item, ['enabled'])
-    if (booleanError) return { valid: false, error: `${booleanError} at rename index ${index}` }
-    const type = item.type as NodeRename['type']
-    if (!RENAME_TYPES.has(type)) return { valid: false, error: `invalid rename type at index ${index}` }
-    const pattern = normalizeOptionalText(item.pattern)
-    if ((type === 'replace' || type === 'regex') && !pattern) {
-      return { valid: false, error: `rename pattern is required at index ${index}` }
-    }
-    if (type === 'regex' && !isValidRegex(item.pattern ?? '')) {
-      return { valid: false, error: `invalid rename regex at index ${index}` }
-    }
-    renames.push({
-      id: normalizeOptionalText(item.id) ?? `rename-${index}`,
-      type,
-      pattern,
-      replacement: item.replacement !== undefined ? String(item.replacement) : undefined,
-      enabled: item.enabled !== false,
-      order: Number.isFinite(Number(item.order)) ? Number(item.order) : index,
-    })
-  }
-  return { valid: true, value: renames }
 }
 
 function isValidRegex(pattern: string): boolean {

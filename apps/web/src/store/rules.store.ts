@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ProxyRule } from '@uni-conf/types'
 import { api } from '@/lib/api'
-import { applyBatchEnabled, removeById, replaceById, runFetch, sortByOrder } from './crud'
+import { applyBatchEnabled, nextFetchSequence, removeById, replaceById, runFetch, sortByOrder } from './crud'
 
 interface RulesState {
   rules: ProxyRule[]
@@ -14,6 +14,7 @@ interface RulesState {
   deleteRule: (id: string) => Promise<void>
   reorderRules: (orderedIds: string[]) => Promise<void>
   batchAddRules: (data: Omit<ProxyRule, 'id' | 'createdAt' | 'updatedAt'>[]) => Promise<void>
+  reset: () => void
 }
 
 export const useRulesStore = create<RulesState>((set) => ({
@@ -27,7 +28,7 @@ export const useRulesStore = create<RulesState>((set) => ({
   },
   updateRule: async (id, data) => {
     const updated = await api.rules.update(id, data)
-    set(s => ({ rules: replaceById(s.rules, id, updated) }))
+    set(s => ({ rules: sortByOrder(replaceById(s.rules, id, updated)) }))
   },
   setRulesEnabled: async (ids, enabled) => {
     const result = await api.rules.setEnabled(ids, enabled)
@@ -43,5 +44,9 @@ export const useRulesStore = create<RulesState>((set) => ({
   batchAddRules: async (data) => {
     const rules = await api.rules.batchCreate(data)
     set(s => ({ rules: sortByOrder([...s.rules, ...rules]) }))
+  },
+  reset: () => {
+    nextFetchSequence(set, 'rules')
+    set({ rules: [], loading: false, error: null })
   },
 }))

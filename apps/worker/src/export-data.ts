@@ -67,7 +67,7 @@ export async function buildExportData(
   const allNodeRows = await selectRows(db, enabledNodeRowsQuery(undefined, workspaceId))
   const collectionRows = await buildCollectionNodeRows(db, allNodeRows, workspaceId)
   const autoCollectionKeysById = await listAutoCollectionKeysById(db, workspaceId)
-  const allGroupRows = applyRoutingPolicyGroupLinks(
+  const groupRows = applyRoutingPolicyGroupLinks(
     await selectRows(db, `SELECT * FROM groups WHERE workspace_id = '${workspaceId}' AND enabled = 1 ORDER BY sort_order ASC`),
     settings.routingOutletPreferences,
     autoCollectionKeysById,
@@ -75,19 +75,16 @@ export async function buildExportData(
   const selectedRuleRows = await selectRows(
     db,
     `SELECT * FROM rules WHERE workspace_id = '${workspaceId}' AND enabled = 1 ORDER BY sort_order ASC`,
-    config?.includeRuleIds,
   )
   const selectedRemoteSetRows = await selectRows(
     db,
     `SELECT * FROM remote_rule_sets WHERE workspace_id = '${workspaceId}' AND enabled = 1 ORDER BY sort_order ASC, created_at ASC`,
-    config?.includeRemoteSetIds,
   )
   const finalTargetGroupId = workspaceEntityId(
     workspaceId,
     settings.unmatchedTrafficPolicy === 'direct' ? 'builtin-direct' : 'builtin-proxy',
   )
-  const groupRows = resolveExportGroupRows(allGroupRows, config, selectedRuleRows, selectedRemoteSetRows, finalTargetGroupId)
-  const collectionScopeIds = resolveCollectionScopeIds(config, groupRows, requestedFormat)
+  const collectionScopeIds = resolveCollectionScopeIds(groupRows, requestedFormat ?? config?.format)
   const nodeRows = collectionScopeIds.length ? mergeCollectionRows(collectionRows, collectionScopeIds) : allNodeRows
   const sourceNameById = await buildSourceNameById(db, workspaceId)
   const exportNodeRows = applyExportNodeNames(applyDefaultExportDedup(nodeRows), sourceNameById, settings.exportNodeNamingMode)
@@ -137,64 +134,16 @@ export function filterRowsByTargetGroup(rows: Row[], enabledGroupIds: Set<string
   return rows.filter(row => enabledGroupIds.has(targetGroupId(row)))
 }
 
-export function resolveExportGroupRows(
-  allGroupRows: Row[],
-  config: ExportConfig | undefined,
-  selectedRuleRows: Row[],
-  selectedRemoteSetRows: Row[],
-  finalTargetGroupId: string,
-): Row[] {
-  const hasGroupScope = Boolean(config?.includeGroupIds.length)
-  const hasRuleScope = Boolean(config?.includeRuleIds.length)
-  const hasSetScope = Boolean(config?.includeRemoteSetIds.length)
-  if (!hasGroupScope && !hasRuleScope && !hasSetScope) return allGroupRows
-
-  const roots = new Set<string>([
-    ...(config?.includeGroupIds ?? []),
-    finalTargetGroupId,
-    ...(hasRuleScope ? selectedRuleRows.map(targetGroupId) : []),
-    ...(hasSetScope ? selectedRemoteSetRows.map(targetGroupId) : []),
-  ])
-  roots.delete('')
-  return expandReferencedGroupRows(allGroupRows, [...roots])
-}
-
-async function selectRows(db: D1Database, baseSql: string, includeIds?: string[]): Promise<Row[]> {
-  if (!includeIds?.length) return (await db.prepare(baseSql).all<Row>()).results
-  const placeholders = includeIds.map(() => '?').join(',')
-  const clause = baseSql.includes(' ORDER BY ')
-    ? baseSql.replace(' ORDER BY ', ` AND id IN (${placeholders}) ORDER BY `)
-    : `${baseSql} AND id IN (${placeholders})`
-  return (await db.prepare(clause).bind(...includeIds).all<Row>()).results
-}
-
-export function expandReferencedGroupRows(groupRows: Row[], includeGroupIds?: string[]): Row[] {
-  if (!includeGroupIds?.length) return groupRows
-  const rowsById = new Map(groupRows.map(row => [String(row.id), row]))
-  const selected = new Set<string>()
-  const pending = [...includeGroupIds]
-  while (pending.length > 0) {
-    const id = pending.shift()
-    if (!id || selected.has(id)) continue
-    const row = rowsById.get(id)
-    if (!row) continue
-    selected.add(id)
-    for (const childId of parseStringArray(row.group_ids)) {
-      if (!selected.has(childId)) pending.push(childId)
-    }
-  }
-  return groupRows.filter(row => selected.has(String(row.id)))
+async function selectRows(db: D1Database, baseSql: string): Promise<Row[]> {
+  return (await db.prepare(baseSql).all<Row>()).results
 }
 
 export function resolveCollectionScopeIds(
-  config: ExportConfig | undefined,
   groupRows: Row[],
-  requestedFormat?: ExportConfig['format'],
+  format?: ExportConfig['format'],
 ): string[] {
-  const fmt = requestedFormat ?? config?.format
-  if (config && (fmt === 'nodes_base64' || fmt === 'nodes_raw')) return config.includeCollectionIds
-  const groupCollectionIds = [...new Set(groupRows.flatMap(row => parseStringArray(row.collection_ids)))]
-  return groupCollectionIds.length > 0 ? groupCollectionIds : config?.includeCollectionIds ?? []
+  if (format === 'nodes_base64' || format === 'nodes_raw') return []
+  return [...new Set(groupRows.flatMap(row => parseStringArray(row.collection_ids)))]
 }
 
 function parseStringArray(value: unknown): string[] {

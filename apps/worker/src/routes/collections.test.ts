@@ -32,12 +32,6 @@ describe('collections route helpers', () => {
         value: ' US ',
         enabled: true,
       }],
-      renames: [{
-        id: 'strip',
-        type: 'strip_emoji',
-        enabled: true,
-        order: 0,
-      }],
       enabled: false,
     }, { create: true })).toEqual({
       valid: true,
@@ -51,17 +45,8 @@ describe('collections route helpers', () => {
         value: 'US',
         enabled: true,
       }],
-      renames: [{
-        id: 'strip',
-        type: 'strip_emoji',
-        pattern: undefined,
-        replacement: undefined,
-        enabled: true,
-        order: 0,
-      }],
       dedup: 'name',
       sort: 'country',
-      sortCountryOrder: undefined,
       enabled: false,
       notes: undefined,
     })
@@ -129,7 +114,7 @@ describe('collections route helpers', () => {
     })
   })
 
-  it('rejects invalid filters and rename regexes', () => {
+  it('rejects invalid filters', () => {
     expect(validateCollectionWrite({
       filters: [{ id: 'bad', field: 'name', operator: 'starts_with' as never, value: 'HK', enabled: true }],
     }, { create: false })).toEqual({
@@ -141,12 +126,6 @@ describe('collections route helpers', () => {
     }, { create: false })).toEqual({
       valid: false,
       error: 'invalid filter regex at index 0',
-    })
-    expect(validateCollectionWrite({
-      renames: [{ id: 'bad', type: 'regex', pattern: '(', enabled: true, order: 0 }],
-    }, { create: false })).toEqual({
-      valid: false,
-      error: 'invalid rename regex at index 0',
     })
   })
 
@@ -169,7 +148,6 @@ describe('collections route helpers', () => {
       sourceIds: ['source-1'],
       nodeIds: [],
       filters: [],
-      renames: [],
       dedup: 'name',
       sort: 'name',
       enabled: true,
@@ -361,14 +339,14 @@ function createCollectionRouteMockDb(): D1Database {
         run: async () => {
           if (sql.includes('INSERT INTO collections')) {
             stored.set(String(args[0]), collectionRow(String(args[0]), String(args[1]), {
-              enabled: Number(args[9]),
-              notes: args[10],
+              enabled: Number(args[7]),
+              notes: args[8],
             }))
           }
           if (sql.includes('UPDATE collections SET')) {
-            const id = String(args[11])
+            const id = String(args[9])
             const existing = stored.get(id) ?? collectionRow(id, 'US Pool')
-            stored.set(id, { ...existing, name: args[0], enabled: args[8], notes: args[9], updated_at: args[10] })
+            stored.set(id, { ...existing, name: args[0], enabled: args[6], notes: args[7], updated_at: args[8] })
           }
           if (sql.includes('INSERT INTO groups')) {
             groups.set(String(args[0]), groupRow(String(args[0]), String(args[1]), JSON.parse(String(args[3]))[0], {

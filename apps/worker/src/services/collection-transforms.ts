@@ -1,56 +1,19 @@
-import type { NodeCollection, NodeFilter, NodeRename, ProxyNode } from '@uni-conf/types'
-import { proxyConnectionFingerprint, standardizeCountryName } from '@uni-conf/shared'
-
-const EMOJI_RE = /[\u{1F000}-\u{1FFFF}]|[\u{2600}-\u{26FF}]|[\u{2700}-\u{27BF}]|[\u{FE00}-\u{FE0F}]|[\u{1F1E0}-\u{1F1FF}]/gu
+import type { NodeCollection, NodeFilter, ProxyNode } from '@uni-conf/types'
+import { proxyConnectionFingerprint } from '@uni-conf/shared'
 
 export function applyCollectionTransforms(nodes: ProxyNode[], collection: NodeCollection): ProxyNode[] {
   return applySort(
     applyDedup(
-      applyRenames(
-        applyFilters(nodes, collection.filters),
-        collection.renames,
-      ),
+      applyFilters(nodes, collection.filters),
       collection.dedup,
     ),
     collection.sort,
-    collection.sortCountryOrder,
   )
 }
 
 function applyFilters(nodes: ProxyNode[], filters: NodeFilter[]): ProxyNode[] {
   const enabled = filters.filter(f => f.enabled)
   return enabled.length === 0 ? nodes : nodes.filter(node => enabled.every(f => matchesFilter(node, f)))
-}
-
-function applyRename(name: string, rename: NodeRename): string {
-  switch (rename.type) {
-    case 'replace': return rename.pattern ? name.split(rename.pattern).join(rename.replacement ?? '') : name
-    case 'regex':
-      if (!rename.pattern) return name
-      try { return name.replace(new RegExp(rename.pattern, 'g'), rename.replacement ?? '') } catch { return name }
-    case 'prefix': return (rename.replacement ?? '') + name
-    case 'suffix': return name + (rename.replacement ?? '')
-    case 'strip_emoji': return name.replace(EMOJI_RE, '').trim()
-    case 'standardize_country': return standardizeCountryName(name)
-    default: return name
-  }
-}
-
-function applyRenames(nodes: ProxyNode[], renames: NodeRename[]): ProxyNode[] {
-  const enabled = [...renames].sort((a, b) => a.order - b.order).filter(r => r.enabled)
-  const nonAuto = enabled.filter(r => r.type !== 'auto_number')
-  const renamed = nodes.map(node => ({ ...node, name: nonAuto.reduce((cur, r) => applyRename(cur, r), node.name) }))
-  if (!enabled.some(r => r.type === 'auto_number')) return renamed
-
-  const counts = new Map<string, number>()
-  for (const node of renamed) counts.set(node.name, (counts.get(node.name) ?? 0) + 1)
-  const indices = new Map<string, number>()
-  return renamed.map((node) => {
-    if ((counts.get(node.name) ?? 1) <= 1) return node
-    const idx = (indices.get(node.name) ?? 0) + 1
-    indices.set(node.name, idx)
-    return { ...node, name: `${node.name} ${idx.toString().padStart(2, '0')}` }
-  })
 }
 
 function getNodeFieldValue(node: ProxyNode, field: NodeFilter['field']): string | string[] {
@@ -112,19 +75,13 @@ function applyDedup(nodes: ProxyNode[], strategy: NodeCollection['dedup']): Prox
   })
 }
 
-function applySort(nodes: ProxyNode[], strategy: NodeCollection['sort'], countryOrder?: string[]): ProxyNode[] {
+function applySort(nodes: ProxyNode[], strategy: NodeCollection['sort']): ProxyNode[] {
   const sorted = [...nodes]
   if (strategy === 'name') sorted.sort((a, b) => a.name.localeCompare(b.name))
   else if (strategy === 'protocol') sorted.sort((a, b) => a.protocol.localeCompare(b.protocol))
   else if (strategy === 'source') sorted.sort((a, b) => a.sourceId.localeCompare(b.sourceId))
   else if (strategy === 'country') {
-    const order = countryOrder ?? []
-    sorted.sort((a, b) => {
-      const ai = order.indexOf(a.countryCode ?? '')
-      const bi = order.indexOf(b.countryCode ?? '')
-      if (ai === -1 && bi === -1) return (a.countryCode ?? '').localeCompare(b.countryCode ?? '')
-      return ai === -1 ? 1 : bi === -1 ? -1 : ai - bi
-    })
+    sorted.sort((a, b) => (a.countryCode ?? '').localeCompare(b.countryCode ?? ''))
   }
   return sorted
 }

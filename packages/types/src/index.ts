@@ -117,15 +117,6 @@ export interface NodeFilter {
   enabled: boolean;
 }
 
-export interface NodeRename {
-  id: string;
-  type: 'replace' | 'regex' | 'prefix' | 'suffix' | 'strip_emoji' | 'standardize_country' | 'auto_number';
-  pattern?: string;
-  replacement?: string;
-  enabled: boolean;
-  order: number;
-}
-
 export type DedupStrategy = 'name' | 'server_port' | 'protocol_server_port' | 'full_config';
 
 export type SortStrategy = 'country' | 'name' | 'source' | 'protocol' | 'manual';
@@ -137,10 +128,8 @@ export interface NodeCollection {
   emptySelection?: boolean; // explicit selection whose last member was deleted
   nodeIds: string[]; // explicit node selection (for manual picks)
   filters: NodeFilter[];
-  renames: NodeRename[];
   dedup: DedupStrategy;
   sort: SortStrategy;
-  sortCountryOrder?: string[]; // custom country order
   enabled: boolean;
   notes?: string;
   createdAt: string;
@@ -254,9 +243,6 @@ export interface RemoteRuleSet {
   presetSource?: string;
   presetId?: string;
   sourceOverrides: RemoteRuleSetSourceOverrides;
-  sourceId?: string;
-  sourceRuleSetKey?: string;
-  sourceMissing?: boolean;
   defaultTargetGroupId?: string;
   targetOverrideGroupId?: string | null;
   targetGroupId: string;
@@ -269,10 +255,6 @@ export interface RemoteRuleSet {
   updatedAt: string;
 }
 
-// ============================================================
-// Export Config
-// ============================================================
-
 export interface ExportConfig {
   id: string;
   workspaceId?: string;
@@ -280,20 +262,9 @@ export interface ExportConfig {
   format: ExportFormat;
   token: string; // for /sub/:token/:format URLs
   enabled: boolean;
-  includeCollectionIds: string[];
-  includeGroupIds: string[];
-  includeRuleIds: string[];
-  includeRemoteSetIds: string[];
-  // Null/undefined inherits the global app setting.
-  ruleSetConversionPolicy?: RuleSetConversionPolicy | null;
-  // Format-specific overrides
   createdAt: string;
   updatedAt: string;
 }
-
-// ============================================================
-// App Settings
-// ============================================================
 
 export type Language = 'zh' | 'en';
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -303,7 +274,6 @@ export interface ExportDnsPolicy {
   additionalRealIpDomains: string[];
 }
 export type ExportNodeNamingMode = 'original' | 'region_sequence' | 'source_region_sequence' | 'smart';
-export type RuleSetConversionPolicy = 'compatible' | 'strict';
 export type AutoNodeGroupType = 'select' | 'url-test' | 'fallback';
 
 export interface AppSettings {
@@ -314,9 +284,6 @@ export interface AppSettings {
   routingOutletPreferences?: Record<string, string>;
   exportNodeNamingMode: ExportNodeNamingMode;
   dnsRealIpDomains: string[];
-  // Feature flags
-  showCompatibilityWarnings: boolean;
-  ruleSetConversionPolicy: RuleSetConversionPolicy;
   enableAutoRefresh: boolean;
   autoRefreshInterval: number; // minutes
   autoNodeGroupsEnabled: boolean;
@@ -373,56 +340,7 @@ export interface SourceImportInput {
   format?: SourceFormat;
   notes?: string;
   tags?: string[];
-  /** Import safely convertible Clash/Mihomo rules and rule providers after preview. */
-  importStructured?: boolean;
-  /** Import every parsed node, or only nodes that do not duplicate/conflict with the current global node inventory. */
   nodeImportMode?: 'all' | 'new-only';
-  structuredConflictResolutions?: Record<string, SourceImportConflictResolution>;
-}
-
-export type SourceImportConflictResolution = 'keep-existing' | 'use-imported';
-
-export interface SourceStructuredImportSummary {
-  rules: number;
-  remoteRuleSets: number;
-  skippedRules: number;
-  duplicateRules: number;
-  duplicateRemoteRuleSets: number;
-  conflictingRules: number;
-  conflictingRemoteRuleSets: number;
-  unmappedTargets: string[];
-  hasDns: boolean;
-  clientSettingKeys: string[];
-}
-
-export type SourceImportDiffStatus = 'new' | 'duplicate' | 'conflict' | 'unmapped';
-
-export interface SourceImportFieldChange {
-  field: string;
-  before?: string;
-  after?: string;
-}
-
-export interface SourceImportDiffItem {
-  key: string;
-  label: string;
-  status: SourceImportDiffStatus;
-  target?: string;
-  changes: SourceImportFieldChange[];
-  resolvable?: boolean;
-}
-
-export interface SourceImportDiffSection {
-  total: number;
-  items: SourceImportDiffItem[];
-  truncated: boolean;
-  counts: Record<SourceImportDiffStatus, number>;
-}
-
-export interface SourceImportDiff {
-  nodes: SourceImportDiffSection;
-  rules: SourceImportDiffSection;
-  remoteRuleSets: SourceImportDiffSection;
 }
 
 export interface SourceImportPreview {
@@ -430,13 +348,7 @@ export interface SourceImportPreview {
   nodeCount: number;
   excludedCount: number;
   issues?: SourceParseIssue[];
-  sourceGroupCount: number;
-  groups: SourceNodeGroup[];
   nodes: Array<Pick<ProxyNode, 'name' | 'protocol' | 'server' | 'port' | 'country' | 'countryCode' | 'tags'>>;
-  importedObjects: Array<'nodes' | 'source-groups' | 'rules' | 'remote-rule-sets'>;
-  preservedOnly: Array<'rules' | 'remote-rule-sets' | 'dns' | 'client-settings'>;
-  structured: SourceStructuredImportSummary;
-  diff: SourceImportDiff;
 }
 
 export interface SourceParseIssue {
@@ -450,44 +362,6 @@ export interface SourceCreateResult {
   source: ProxySource;
   refresh?: SourceRefreshResult;
   refreshError?: string;
-  structuredImport?: Omit<SourceStructuredImportSummary, 'hasDns' | 'clientSettingKeys'>;
-  structuredImportError?: string;
-  importRun?: SourceImportRun;
-}
-
-export type SourceImportRunStatus = 'running' | 'success' | 'partial' | 'undone';
-
-export interface SourceImportRun {
-  id: string;
-  sourceId?: string;
-  sourceName: string;
-  format: SourceFormat;
-  nodeImportMode: 'all' | 'new-only';
-  status: SourceImportRunStatus;
-  nodeCount: number;
-  addedCount: number;
-  updatedCount: number;
-  skippedExistingCount: number;
-  ruleCount: number;
-  remoteRuleSetCount: number;
-  skippedRuleCount: number;
-  conflictCount: number;
-  refreshError?: string;
-  structuredError?: string;
-  createdAt: string;
-  completedAt?: string;
-  undoneAt?: string;
-  canUndo: boolean;
-}
-
-export interface SourceStructuredRetryResult {
-  importRun: SourceImportRun;
-  structuredImport: Omit<SourceStructuredImportSummary, 'hasDns' | 'clientSettingKeys'>;
-}
-
-export interface SourceNodeRetryResult {
-  importRun: SourceImportRun;
-  refresh: SourceRefreshResult;
 }
 
 export interface ExportResult {
@@ -496,7 +370,6 @@ export interface ExportResult {
   content: string;
   contentType: string;
   warnings: CompatibilityWarning[];
-  artifactValidation: ExportArtifactValidationResult;
   readiness: ExportDownloadReadiness;
 }
 
@@ -550,16 +423,10 @@ export interface CompatibilityTransformation {
 }
 
 export type CompatibilityWarningRemediation =
-  | { target: 'sources' | 'nodes' | 'collections' | 'groups' | 'rules' | 'export'; id?: string }
-  | {
-      target: 'remote-rule-sets';
-      id?: string;
-      /** Open the native-source editor for this exact export target. */
-      sourceOverrideTarget?: RemoteRuleSetSourceOverrideTarget;
-    }
-  | { target: 'settings'; section: 'dns' | 'rule-set-conversion' };
+  | { target: 'sources' | 'nodes' | 'collections' | 'groups' | 'rules' | 'remote-rule-sets' | 'export'; id?: string }
+  | { target: 'settings'; section: 'dns' };
 
-export type ResourceDependencyType = 'policy-group' | 'rule' | 'remote-rule-set' | 'export-profile' | 'routing-outlet-preference';
+export type ResourceDependencyType = 'policy-group' | 'rule' | 'remote-rule-set' | 'routing-outlet-preference';
 
 export interface ResourceDependency {
   type: ResourceDependencyType;

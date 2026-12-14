@@ -90,10 +90,8 @@ export function mapCollection(row: Record<string, unknown>): NodeCollection {
     emptySelection: Boolean(row.empty_selection),
     nodeIds: jsonArr<string>(row.node_ids),
     filters: jsonArr<NodeCollection['filters'][number]>(row.filters),
-    renames: jsonArr<NodeCollection['renames'][number]>(row.renames),
     dedup: (row.dedup as NodeCollection['dedup']) ?? 'name',
     sort: (row.sort as NodeCollection['sort']) ?? 'country',
-    sortCountryOrder: jsonParse<string[]>(row.sort_country_order as string | null) ?? undefined,
     enabled: Boolean(row.enabled),
     notes: opt<string>(row.notes),
     createdAt: row.created_at as string,
@@ -151,9 +149,6 @@ export function mapRemoteRuleSet(row: Record<string, unknown>): RemoteRuleSet {
     presetSource: opt<RemoteRuleSet['presetSource']>(row.preset_source),
     presetId: opt<string>(row.preset_id),
     sourceOverrides: jsonParse<RemoteRuleSet['sourceOverrides']>(row.source_overrides as string | null) ?? {},
-    sourceId: opt<string>(row.source_id),
-    sourceRuleSetKey: opt<string>(row.source_rule_set_key),
-    sourceMissing: Boolean(row.source_missing),
     defaultTargetGroupId,
     targetOverrideGroupId,
     targetGroupId: targetOverrideGroupId ?? defaultTargetGroupId,
@@ -175,14 +170,6 @@ export function mapExportConfig(row: Record<string, unknown>): ExportConfig {
     format: row.format as ExportConfig['format'],
     token: row.token as string,
     enabled: Boolean(row.enabled),
-    includeCollectionIds: jsonArr<string>(row.include_collection_ids),
-    includeGroupIds: jsonArr<string>(row.include_group_ids),
-    includeRuleIds: jsonArr<string>(row.include_rule_ids),
-    includeRemoteSetIds: jsonArr<string>(row.include_remote_set_ids),
-    ruleSetConversionPolicy:
-      row.rule_set_conversion_policy === 'compatible' || row.rule_set_conversion_policy === 'strict'
-        ? row.rule_set_conversion_policy
-        : null,
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
   }

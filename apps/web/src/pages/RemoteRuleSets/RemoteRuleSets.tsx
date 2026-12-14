@@ -1,7 +1,7 @@
 import { EnabledSwitch } from '@/components/ui/EnabledSwitch/EnabledSwitch'
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
 import { Badge } from '@/components/ui/Badge/Badge'
@@ -9,33 +9,29 @@ import { Button } from '@/components/ui/Button/Button'
 import { Card } from '@/components/ui/Card/Card'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { ListSkeleton } from '@/components/ui/Skeleton/Skeleton'
 import { Input } from '@/components/ui/Input/Input'
 import { FormModal } from '@/components/ui/Modal/Modal'
-import { CheckboxField, FormError, formFieldStyles, SelectField } from '@/components/ui/FormFields/FormFields'
+import { CheckboxField, formFieldStyles, SelectField } from '@/components/ui/FormFields/FormFields'
 import { PlusIcon, SvgIcon } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
-import { getRemoteRuleSetCompatibilityMode } from '@/core/remote-rules/compatibility'
 import { isSystemDisabledRemoteRuleSet, visibleRemoteRuleSetNotes } from '@/core/remote-rules/managed-notes'
 import { RULE_SET_FORMAT_OPTIONS } from '@/core/remote-rules/quixotic-presets'
+import { useCopyWithFeedback } from '@/core/hooks/useCopyWithFeedback'
 import { useFormModal } from '@/core/hooks/useFormModal'
+import { useRowAction } from '@/core/hooks/useRowAction'
 import { useRuleTargetGroups } from '@/core/hooks/useRuleTargetGroups'
 import { toggleSetItem } from '@/core/hooks/useSetToggle'
 import { useRequestedEdit } from '@/core/navigation/use-requested-edit'
+import { useUnsavedChangesGuard } from '@/core/forms/use-unsaved-changes'
 import { api } from '@/lib/api'
 import { useGroupsStore } from '@/store/groups.store'
 import { useSettingsStore } from '@/store/settings.store'
-import {
-  FULL_CONFIG_EXPORT_FORMATS,
-  GLOBAL_NODE_OUTLET_GROUP_NAMES,
-  RULE_TARGET_FOUNDATION_GROUP_NAMES,
-  inferQuixoticRuleSetSourceFromUrl,
-  resolveQuixoticRuleSetForExport as resolveQuixoticPresetSourceForExport,
-} from '@uni-conf/shared'
+import { toast } from '@/store/toast.store'
 import type {
-  ExportFormat,
   ProxySource,
   RemoteRuleSet,
-  RemoteRuleSetSourceOverrideTarget,
   RuleSetBehavior,
   RuleSetCatalog,
   RuleSetCatalogItem,
@@ -46,14 +42,12 @@ import pageStyles from '@/styles/page.module.css'
 import styles from './RemoteRuleSets.module.css'
 
 type RemoteSetForm = Omit<RemoteRuleSet, 'id' | 'createdAt' | 'updatedAt'>
-type CompatibilityMode = 'all' | 'direct' | 'converted' | 'unsupported'
 
 const RULE_SET_BEHAVIOR_OPTIONS: Array<{ value: RuleSetBehavior; labelKey: string }> = [
   { value: 'domain', labelKey: 'remoteRuleSets.behavior_domain' },
   { value: 'ipcidr', labelKey: 'remoteRuleSets.behavior_ipcidr' },
   { value: 'classical', labelKey: 'remoteRuleSets.behavior_classical' },
 ]
-const REQUESTED_EDIT_PARAMS = ['nativeSource'] as const
 
 const createEmptyForm = (targetGroupId = ''): RemoteSetForm => ({
   name: '',
@@ -68,9 +62,11 @@ const createEmptyForm = (targetGroupId = ''): RemoteSetForm => ({
   notes: '',
 })
 
-export function RemoteRuleSets() {
+export function RemoteRuleSets({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedGroupId = searchParams.get('group')
   const confirmAction = useConfirmDialog()
   const { groups, fetchGroups } = useGroupsStore()
   const applySettings = useSettingsStore(state => state.applySettings)
@@ -78,89 +74,84 @@ export function RemoteRuleSets() {
   const [sources, setSources] = useState<ProxySource[]>([])
   const [quixoticCatalog, setQuixoticCatalog] = useState<RuleSetCatalog | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(false)
-  const [catalogError, setCatalogError] = useState('')
+  const [catalogRefreshing, setCatalogRefreshing] = useState(false)
+  const [catalogError, setCatalogError] = useState<unknown | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<unknown | null>(null)
+  const [loadError, setLoadError] = useState<unknown | null>(null)
 
   const modal = useFormModal<RemoteSetForm, RemoteRuleSet>(createEmptyForm)
   const { openEdit: openModalEdit } = modal
+  const rowAction = useRowAction()
+  const { isCopied, copy } = useCopyWithFeedback()
   const [selectedCatalogItemKey, setSelectedCatalogItemKey] = useState('')
   const [selectedSourceId, setSelectedSourceId] = useState('')
   const [sourceCandidates, setSourceCandidates] = useState<SourceRemoteRuleSetCandidate[]>([])
   const [loadingSourceCandidates, setLoadingSourceCandidates] = useState(false)
-  const [sourceCandidateError, setSourceCandidateError] = useState('')
-  const [togglingIds, setTogglingIds] = useState<Set<string>>(() => new Set())
-  const [autoDiscoveredSourceOverrides, setAutoDiscoveredSourceOverrides] = useState<RemoteRuleSet['sourceOverrides']>({})
-  const [sourceOverridesExpanded, setSourceOverridesExpanded] = useState(false)
-  const [sourceOverrideFocusTarget, setSourceOverrideFocusTarget] = useState<RemoteRuleSetSourceOverrideTarget | null>(null)
+  const [sourceCandidateError, setSourceCandidateError] = useState<unknown | null>(null)
+  const sourceCandidateSeqRef = useRef(0)
 
   const [targetOverrideSet, setTargetOverrideSet] = useState<RemoteRuleSet | null>(null)
   const [targetOverrideGroupId, setTargetOverrideGroupId] = useState('')
-  const [targetOverrideError, setTargetOverrideError] = useState('')
+  const [targetOverrideError, setTargetOverrideError] = useState<unknown | null>(null)
   const [savingTargetOverride, setSavingTargetOverride] = useState(false)
 
   const [searchQuery, setSearchQuery] = useState('')
-  const [compatibilityTarget, setCompatibilityTarget] = useState<ExportFormat | ''>('')
-  const [compatibilityMode, setCompatibilityMode] = useState<CompatibilityMode>('all')
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string> | null>(null)
+
+  const targetOverrideDirty = targetOverrideSet !== null
+    && targetOverrideGroupId !== (targetOverrideSet.targetOverrideGroupId ?? '')
+  useUnsavedChangesGuard(targetOverrideDirty)
 
   useEffect(() => {
     let cancelled = false
     api.remoteRuleSets.list()
       .then(result => { if (!cancelled) setSets(result) })
-      .catch(e => { if (!cancelled) setError(e) })
+      .catch(e => { if (!cancelled) setLoadError(e) })
       .finally(() => { if (!cancelled) setLoading(false) })
     void fetchGroups()
-    void api.settings.get().then(s => { if (!cancelled) applySettings(s) }).catch(e => { if (!cancelled) setError(e) })
+    void api.settings.get().then(s => { if (!cancelled) applySettings(s) }).catch(e => { if (!cancelled) toast.error(e) })
     void api.sources.list()
       .then(res => { if (!cancelled) setSources(res.filter(s => s.type !== 'manual')) })
-      .catch(e => { if (!cancelled) setError(e) })
+      .catch(e => { if (!cancelled) toast.error(e) })
     return () => { cancelled = true }
   }, [applySettings, fetchGroups])
 
   const { targetGroups, defaultTargetGroupId, getGroupName } = useRuleTargetGroups(groups)
   const setsByTargetGroup = useMemo(() => groupSetsByTargetGroup(sets, groups), [groups, sets])
-  const defaultExpandedGroupIds = useMemo(
-    () => new Set(setsByTargetGroup.length <= 3 ? setsByTargetGroup.map(s => s.groupId) : []),
-    [setsByTargetGroup],
-  )
-  const searchedSections = useMemo(() => filterRuleSetSections(setsByTargetGroup, searchQuery), [searchQuery, setsByTargetGroup])
-  const compatibilityCounts = useMemo(() => countCompatibilityModes(searchedSections, compatibilityTarget), [compatibilityTarget, searchedSections])
-  const visibleSections = useMemo(
-    () => filterSectionsByCompatibility(searchedSections, compatibilityTarget, compatibilityMode),
-    [compatibilityMode, compatibilityTarget, searchedSections],
-  )
+  const defaultExpandedGroupIds = useMemo(() => {
+    if (requestedGroupId && setsByTargetGroup.some(section => section.groupId === requestedGroupId)) {
+      return new Set([requestedGroupId])
+    }
+    return new Set(setsByTargetGroup.length <= 3 ? setsByTargetGroup.map(s => s.groupId) : [])
+  }, [requestedGroupId, setsByTargetGroup])
 
-  const compatibilityFilterActive = compatibilityTarget !== '' && compatibilityMode !== 'all'
-  const listFilterActive = searchQuery.trim().length > 0 || compatibilityFilterActive
+  useEffect(() => {
+    if (!requestedGroupId || loading) return
+    const target = document.getElementById(`rule-set-section-${requestedGroupId}`)
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [loading, requestedGroupId])
+  const visibleSections = useMemo(() => filterRuleSetSections(setsByTargetGroup, searchQuery), [searchQuery, setsByTargetGroup])
+
+  const listFilterActive = searchQuery.trim().length > 0
   const resolvedExpandedGroupIds = expandedGroupIds ?? defaultExpandedGroupIds
   const allSectionsExpanded = setsByTargetGroup.length > 0
     && setsByTargetGroup.every(section => resolvedExpandedGroupIds.has(section.groupId))
   const visibleSetCount = visibleSections.reduce((count, section) => count + section.sets.length, 0)
+  const editableSets = useMemo(() => sets.filter(canEditRemoteRuleSet), [sets])
 
   const { form, editing: editingSet } = modal
   const selectedFormatOption = RULE_SET_FORMAT_OPTIONS.find(item => item.value === form.format)
-  const editingManagedSet = Boolean(editingSet && !canEditRemoteRuleSet(editingSet))
-  const formPresetId = form.presetId || (editingSet?.presetSource === 'quixotic' ? editingSet.presetId : undefined)
-  const formSourceLinked = Boolean(form.sourceId && form.sourceRuleSetKey)
-  const inferredQuixoticSource = formPresetId
-    ? { id: formPresetId, format: form.format }
-    : inferQuixoticRuleSetSourceFromUrl(form.url)
-  const discoverableSourceOverrides = inferredQuixoticSource
-    ? FULL_CONFIG_EXPORT_FORMATS.flatMap(target => {
-        if (form.sourceOverrides[target]?.trim()) return []
-        const resolved = resolveQuixoticPresetSourceForExport(inferredQuixoticSource.id, target)
-        return resolved.format === inferredQuixoticSource.format ? [] : [{ target, url: resolved.url }]
-      })
-    : []
 
   const loadSets = async () => {
     setLoading(true)
-    setError(null)
+    setLoadError(null)
     try {
       setSets(await api.remoteRuleSets.list())
     } catch (e) {
-      setError(e)
+      if (sets.length > 0) toast.error(e)
+      else setLoadError(e)
     } finally {
       setLoading(false)
     }
@@ -169,39 +160,54 @@ export function RemoteRuleSets() {
   const loadQuixoticCatalog = async () => {
     if (catalogLoading || quixoticCatalog) return
     setCatalogLoading(true)
-    setCatalogError('')
+    setCatalogError(null)
     try {
       setQuixoticCatalog(await api.ruleSetCatalogs.getQuixotic())
     } catch (e) {
-      setCatalogError(e instanceof Error ? e.message : t('remoteRuleSets.quixotic_load_error'))
+      setCatalogError(e)
     } finally {
       setCatalogLoading(false)
     }
   }
 
-  const resetModalExtras = useCallback((options?: {
-    sourceId?: string
-    catalogKey?: string
-    expanded?: boolean
-    focusTarget?: RemoteRuleSetSourceOverrideTarget | null
-  }) => {
+  const refreshCatalog = async () => {
+    if (catalogRefreshing) return
+    setCatalogRefreshing(true)
+    setCatalogError(null)
+    try {
+      const refreshed = await api.ruleSetCatalogs.refresh()
+      const nextCatalog = 'catalogs' in refreshed
+        ? (refreshed.catalogs.find(item => item.id === 'quixotic') ?? null)
+        : refreshed
+      const resolved = nextCatalog ?? await api.ruleSetCatalogs.getQuixotic()
+      setQuixoticCatalog(resolved)
+      toast.success(t('remoteRuleSets.catalog_refreshed', { count: resolved.items.length }))
+    } catch (e) {
+      setCatalogError(e)
+      toast.error(e)
+    } finally {
+      setCatalogRefreshing(false)
+    }
+  }
+
+  const resetModalExtras = useCallback((options?: { sourceId?: string; catalogKey?: string }) => {
+    sourceCandidateSeqRef.current += 1
     setSelectedCatalogItemKey(options?.catalogKey ?? '')
     setSelectedSourceId(options?.sourceId ?? '')
     setSourceCandidates([])
-    setSourceCandidateError('')
-    setAutoDiscoveredSourceOverrides({})
-    if (options?.expanded !== undefined) setSourceOverridesExpanded(options.expanded)
-    if (options?.focusTarget !== undefined) setSourceOverrideFocusTarget(options.focusTarget)
+    setLoadingSourceCandidates(false)
+    setSourceCandidateError(null)
   }, [])
 
   const openCreate = (targetGroupId = defaultTargetGroupId) => {
-    resetModalExtras({ expanded: false, focusTarget: null })
+    resetModalExtras()
     modal.openCreate(createEmptyForm(targetGroupId))
     void loadQuixoticCatalog()
   }
 
-  const openEdit = useCallback((set: RemoteRuleSet, focusTarget?: RemoteRuleSetSourceOverrideTarget, expandSources = Boolean(focusTarget)) => {
-    resetModalExtras({ sourceId: set.sourceId ?? '', expanded: expandSources, focusTarget: focusTarget ?? null })
+  const openEdit = useCallback((set: RemoteRuleSet) => {
+    if (!canEditRemoteRuleSet(set)) return
+    resetModalExtras()
     openModalEdit(set, {
       name: set.name,
       url: set.url,
@@ -219,13 +225,10 @@ export function RemoteRuleSets() {
     })
   }, [openModalEdit, resetModalExtras])
 
-  useRequestedEdit(sets, (set, requestParams) => {
-    const requestedTarget = requestParams.get('nativeSource')
-    openEdit(set, isSourceOverrideTarget(requestedTarget) ? requestedTarget : undefined)
-  }, REQUESTED_EDIT_PARAMS)
+  useRequestedEdit(editableSets, openEdit, undefined, loading)
 
   const closeFormModal = () => {
-    setAutoDiscoveredSourceOverrides({})
+    resetModalExtras()
     modal.close()
   }
 
@@ -239,8 +242,8 @@ export function RemoteRuleSets() {
     )
     const suggestedTarget = item.suggestedTarget?.toUpperCase()
     const targetGroupId = suggestedTarget
-      ? targetGroups.find(group => group.name.toUpperCase() === suggestedTarget)?.id ?? ''
-      : ''
+      ? targetGroups.find(group => group.name.toUpperCase() === suggestedTarget)?.id ?? defaultTargetGroupId
+      : defaultTargetGroupId
     resetModalExtras({ catalogKey: selection })
     modal.setForm(current => ({
       ...current,
@@ -254,9 +257,6 @@ export function RemoteRuleSets() {
       enabled: true,
       sortOrder: item.sortOrder ?? 500,
       notes: '',
-      sourceId: undefined,
-      sourceRuleSetKey: undefined,
-      sourceMissing: false,
       presetSource: undefined,
       presetId: undefined,
     }))
@@ -269,34 +269,30 @@ export function RemoteRuleSets() {
       if (item) applyCatalogItem(item, value)
       return
     }
-    const clearedLinks = {
-      sourceId: undefined,
-      sourceRuleSetKey: undefined,
-      sourceMissing: false,
-      presetSource: undefined,
-      presetId: undefined,
-    }
     if (!value.startsWith('source:')) {
       resetModalExtras()
-      modal.setForm(current => ({ ...current, ...clearedLinks }))
+      modal.setForm(current => ({ ...current, presetSource: undefined, presetId: undefined }))
       return
     }
     const sourceId = value.slice('source:'.length)
     resetModalExtras({ sourceId })
-    modal.setForm(current => ({ ...current, name: '', url: '', sourceOverrides: {}, ...clearedLinks }))
+    const requestSeq = sourceCandidateSeqRef.current
     setLoadingSourceCandidates(true)
     try {
-      setSourceCandidates(await api.sources.listRuleSets(sourceId))
+      const candidates = await api.sources.listRuleSets(sourceId)
+      if (sourceCandidateSeqRef.current !== requestSeq) return
+      setSourceCandidates(candidates)
     } catch (candidateError) {
-      setSourceCandidateError(candidateError instanceof Error ? candidateError.message : String(candidateError))
+      if (sourceCandidateSeqRef.current !== requestSeq) return
+      setSourceCandidateError(candidateError)
     } finally {
-      setLoadingSourceCandidates(false)
+      if (sourceCandidateSeqRef.current === requestSeq) {
+        setLoadingSourceCandidates(false)
+      }
     }
   }
 
-  const applySourceCandidate = (key: string) => {
-    const candidate = sourceCandidates.find(item => item.key === key)
-    if (!candidate) return
+  const applySourceCandidate = (candidate: SourceRemoteRuleSetCandidate) => {
     const upstreamTarget = candidate.upstreamTarget?.toUpperCase()
     const targetGroupId = upstreamTarget
       ? targetGroups.find(group => group.name.toUpperCase() === upstreamTarget)?.id ?? defaultTargetGroupId
@@ -307,14 +303,11 @@ export function RemoteRuleSets() {
       url: candidate.url,
       format: candidate.format,
       behavior: candidate.behavior,
+      sourceOverrides: {},
       targetGroupId,
       updateInterval: candidate.updateInterval,
-      sourceId: selectedSourceId,
-      sourceRuleSetKey: candidate.key,
-      sourceMissing: false,
       presetSource: undefined,
       presetId: undefined,
-      notes: '',
     }))
   }
 
@@ -324,14 +317,7 @@ export function RemoteRuleSets() {
       url: form.url.trim(),
       format: form.format,
       behavior: form.behavior,
-      sourceOverrides: Object.fromEntries(
-        Object.entries(form.sourceOverrides)
-          .map(([target, url]) => [target, url?.trim()])
-          .filter((entry): entry is [string, string] => Boolean(entry[1])),
-      ),
-      sourceId: form.sourceId,
-      sourceRuleSetKey: form.sourceRuleSetKey,
-      sourceMissing: form.sourceMissing,
+      sourceOverrides: form.sourceOverrides,
       targetGroupId: form.targetGroupId,
       updateInterval: Number(form.updateInterval) || 24,
       enabled: form.enabled,
@@ -346,37 +332,31 @@ export function RemoteRuleSets() {
     modal.setSaving(true)
     try {
       if (editingSet) {
-        const updated = await api.remoteRuleSets.update(
-          editingSet.id,
-          editingManagedSet ? { sourceOverrides: payload.sourceOverrides } : payload,
-        )
+        const updated = await api.remoteRuleSets.update(editingSet.id, payload)
         setSets(current => current.map(item => (item.id === editingSet.id ? updated : item)))
       } else {
         const created = await api.remoteRuleSets.create(payload)
         setSets(current => [created, ...current])
       }
+      resetModalExtras()
       modal.setOpen(false)
       modal.setEditing(null)
     } catch (saveError) {
-      modal.setError(saveError instanceof Error && saveError.message ? saveError.message : t('remoteRuleSets.save_error'))
+      modal.setError(saveError instanceof Error ? saveError : t('remoteRuleSets.save_error'))
     } finally {
       modal.setSaving(false)
     }
   }
 
   const handleToggle = async (set: RemoteRuleSet, targetEnabled: boolean) => {
-    if (togglingIds.has(set.id)) return
-    if (!targetEnabled && !set.enabled) { setError(t('remoteRuleSets.disabled_target_error')); return }
-    setError(null)
-    setTogglingIds(current => new Set(current).add(set.id))
-    try {
+    if (!targetEnabled && !set.enabled) {
+      toast.warning(t('remoteRuleSets.disabled_target_error'))
+      return
+    }
+    await rowAction.run(`toggle:${set.id}`, async () => {
       const updated = await api.remoteRuleSets.update(set.id, { enabled: !set.enabled })
       setSets(current => current.map(item => (item.id === set.id ? updated : item)))
-    } catch (e) {
-      setError(e)
-    } finally {
-      setTogglingIds(current => toggleSetItem(current, set.id))
-    }
+    })
   }
 
   const handleDelete = async (set: RemoteRuleSet) => {
@@ -385,67 +365,34 @@ export function RemoteRuleSets() {
       confirmLabel: t('common.delete'),
       danger: true,
     }))) return
-    await api.remoteRuleSets.remove(set.id)
-    setSets(current => current.filter(item => item.id !== set.id))
-  }
-
-  const handleSourceOverrideChange = (target: RemoteRuleSetSourceOverrideTarget, url: string) => {
-    setAutoDiscoveredSourceOverrides(current => {
-      const next = { ...current }
-      delete next[target]
-      return next
+    await rowAction.run(`delete:${set.id}`, async () => {
+      await api.remoteRuleSets.remove(set.id)
+      setSets(current => current.filter(item => item.id !== set.id))
     })
-    modal.setForm(current => ({ ...current, sourceOverrides: { ...current.sourceOverrides, [target]: url } }))
-  }
-
-  const handleDefaultSourceUrlChange = (url: string) => {
-    modal.setForm(current => {
-      const sourceOverrides = { ...current.sourceOverrides }
-      for (const [target, discoveredUrl] of Object.entries(autoDiscoveredSourceOverrides)) {
-        const typedTarget = target as RemoteRuleSetSourceOverrideTarget
-        if (sourceOverrides[typedTarget] === discoveredUrl) delete sourceOverrides[typedTarget]
-      }
-      return { ...current, url, sourceOverrides }
-    })
-    setAutoDiscoveredSourceOverrides({})
-  }
-
-  const handleDiscoverSourceOverrides = () => {
-    if (discoverableSourceOverrides.length === 0) return
-    const discovered = Object.fromEntries(discoverableSourceOverrides.map(c => [c.target, c.url])) as RemoteRuleSet['sourceOverrides']
-    modal.setForm(current => {
-      const sourceOverrides = { ...current.sourceOverrides }
-      for (const [target, url] of Object.entries(discovered)) {
-        const typedTarget = target as RemoteRuleSetSourceOverrideTarget
-        if (!sourceOverrides[typedTarget]?.trim()) sourceOverrides[typedTarget] = url
-      }
-      return { ...current, sourceOverrides }
-    })
-    setAutoDiscoveredSourceOverrides(current => ({ ...current, ...discovered }))
   }
 
   const openTargetOverride = (ruleSet: RemoteRuleSet) => {
     setTargetOverrideSet(ruleSet)
     setTargetOverrideGroupId(ruleSet.targetOverrideGroupId ?? '')
-    setTargetOverrideError('')
+    setTargetOverrideError(null)
   }
 
   const closeTargetOverride = () => {
     setTargetOverrideSet(null)
     setTargetOverrideGroupId('')
-    setTargetOverrideError('')
+    setTargetOverrideError(null)
   }
 
   const saveTargetOverride = async () => {
     if (!targetOverrideSet) return
     setSavingTargetOverride(true)
-    setTargetOverrideError('')
+    setTargetOverrideError(null)
     try {
       const updated = await api.remoteRuleSets.update(targetOverrideSet.id, { targetOverrideGroupId: targetOverrideGroupId || null })
       setSets(current => current.map(item => (item.id === updated.id ? updated : item)))
       closeTargetOverride()
     } catch (e) {
-      setTargetOverrideError(e instanceof Error ? e.message : String(e))
+      setTargetOverrideError(e)
     } finally {
       setSavingTargetOverride(false)
     }
@@ -455,43 +402,38 @@ export function RemoteRuleSets() {
     setExpandedGroupIds(current => toggleSetItem(current ?? defaultExpandedGroupIds, groupId))
   }
 
+  const headerActions = (
+    <>
+      <Button variant="secondary" onClick={() => void refreshCatalog()} loading={catalogRefreshing} icon={<SvgIcon name="refresh" size={16} />}>
+        {t('remoteRuleSets.refresh_catalog')}
+      </Button>
+      <Button onClick={() => openCreate()} icon={<PlusIcon />}>
+        {t('remoteRuleSets.add_supplement')}
+      </Button>
+    </>
+  )
+
   return (
     <div className={pageStyles.page}>
-      <PageHeader
-        title={t('remoteRuleSets.title')}
-        description={t('remoteRuleSets.description', { strategyCount: setsByTargetGroup.length, setCount: sets.length })}
-        actions={
-          <>
-            <Button variant="secondary" onClick={() => void loadSets()} loading={loading}>{t('common.refresh')}</Button>
-            <Button onClick={() => openCreate()} icon={<PlusIcon />}>{t('remoteRuleSets.add_supplement')}</Button>
-          </>
-        }
-      />
-
-      {error != null && <ErrorNotice error={error} className={pageStyles.errorBanner} />}
-
-      <section className={styles.foundationPanel}>
-        <div>
-          <div className={styles.foundationTitle}>{t('remoteRuleSets.foundation_title')}</div>
-          <div className={styles.foundationMeta}>{t('remoteRuleSets.foundation_meta')}</div>
+      {embedded ? (
+        <div className={styles.embeddedHeader}>
+          <div className={styles.embeddedSummary}>
+            {t('remoteRuleSets.description', { strategyCount: setsByTargetGroup.length, setCount: sets.length })}
+          </div>
+          <div className={styles.embeddedActions}>{headerActions}</div>
         </div>
-        <div className={styles.foundationRows}>
-          {[
-            { labelKey: 'groups.rule_foundation', names: RULE_TARGET_FOUNDATION_GROUP_NAMES },
-            { labelKey: 'groups.node_outlets', names: GLOBAL_NODE_OUTLET_GROUP_NAMES },
-          ].map(row => (
-            <div key={row.labelKey} className={styles.foundationRow}>
-              <span className={styles.foundationLabel}>{t(row.labelKey)}</span>
-              <div className={styles.foundationBadges}>
-                {row.names.map(name => <Badge key={name} variant="default">{name}</Badge>)}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+      ) : (
+        <PageHeader
+          title={t('remoteRuleSets.title')}
+          description={t('remoteRuleSets.description', { strategyCount: setsByTargetGroup.length, setCount: sets.length })}
+          actions={headerActions}
+        />
+      )}
 
       {loading && sets.length === 0 ? (
-        <div className={pageStyles.loading}>{t('common.loading')}</div>
+        <ListSkeleton count={4} />
+      ) : loadError != null && sets.length === 0 ? (
+        <LoadErrorState error={loadError} onRetry={() => void loadSets()} />
       ) : sets.length === 0 ? (
         <EmptyState
           title={t('remoteRuleSets.empty_title')}
@@ -508,15 +450,6 @@ export function RemoteRuleSets() {
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
             />
-            <SelectField
-              id="rule-set-compatibility-target"
-              label={t('remoteRuleSets.compatibility_target')}
-              value={compatibilityTarget}
-              onChange={e => { setCompatibilityTarget(e.target.value as ExportFormat | ''); setCompatibilityMode('all') }}
-            >
-              <option value="">{t('remoteRuleSets.compatibility_target_all')}</option>
-              {FULL_CONFIG_EXPORT_FORMATS.map(format => <option key={format} value={format}>{t(`export.formats.${format}`)}</option>)}
-            </SelectField>
             <div className={styles.listToolbarActions}>
               <Button
                 variant="secondary"
@@ -527,39 +460,19 @@ export function RemoteRuleSets() {
                 {t(allSectionsExpanded ? 'remoteRuleSets.collapse_all' : 'remoteRuleSets.expand_all')}
               </Button>
             </div>
-            <div className={styles.toolbarSummary} aria-live="polite">
-              <div className={styles.searchSummary}>
-                {listFilterActive
-                  ? t('remoteRuleSets.search_results', { setCount: visibleSetCount, strategyCount: visibleSections.length })
-                  : t('remoteRuleSets.browse_hint')}
-              </div>
-              {compatibilityTarget && (
-                <div className={styles.compatibilityFilters} aria-label={t('remoteRuleSets.compatibility_filter_label')}>
-                  {(['all', 'direct', 'converted', 'unsupported'] as const).map(mode => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`${styles.compatibilityFilter} ${compatibilityMode === mode ? styles.compatibilityFilterActive : ''}`}
-                      aria-pressed={compatibilityMode === mode}
-                      disabled={mode !== 'all' && compatibilityCounts[mode] === 0}
-                      onClick={() => setCompatibilityMode(mode)}
-                    >
-                      {t(`remoteRuleSets.compatibility_${mode}`, {
-                        count: mode === 'all'
-                          ? compatibilityCounts.direct + compatibilityCounts.converted + compatibilityCounts.unsupported
-                          : compatibilityCounts[mode],
-                      })}
-                    </button>
-                  ))}
+            {listFilterActive && (
+              <div className={styles.toolbarSummary} aria-live="polite">
+                <div className={styles.searchSummary}>
+                  {t('remoteRuleSets.search_results', { setCount: visibleSetCount, strategyCount: visibleSections.length })}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {visibleSections.length === 0 ? (
             <EmptyState
               title={t('remoteRuleSets.no_search_results')}
-              description={t(compatibilityFilterActive ? 'remoteRuleSets.no_compatibility_results_help' : 'remoteRuleSets.no_search_results_help')}
+              description={t('remoteRuleSets.no_search_results_help')}
             />
           ) : visibleSections.map(section => {
             const sectionExpanded = listFilterActive || resolvedExpandedGroupIds.has(section.groupId)
@@ -593,35 +506,57 @@ export function RemoteRuleSets() {
                 {sectionExpanded && (
                   <div id={contentId} className={styles.grid}>
                     {section.sets.map(set => {
-                      const overrideCount = Object.keys(set.sourceOverrides).length
                       const editable = canEditRemoteRuleSet(set)
                       const automaticallyUnused = !editable && (!section.targetEnabled || isSystemDisabledRemoteRuleSet(set.notes))
                       const effective = section.targetEnabled && set.enabled && !automaticallyUnused
                       const notes = visibleRemoteRuleSetNotes(set.notes)
+                      const toggling = rowAction.isBusy(`toggle:${set.id}`)
+                      const deleting = rowAction.isBusy(`delete:${set.id}`)
+                      const rowBusy = toggling || deleting
+                      const metaSummary = [
+                        ruleSetBadgeLabel(set, t),
+                        ruleSetBehaviorLabel(set.behavior, t),
+                        `${set.updateInterval}h`,
+                      ].join(' · ')
                       return (
                         <Card key={set.id} className={`${styles.card} ${effective ? '' : styles.cardInactive}`}>
                           <div className={styles.cardHeader}>
-                            {automaticallyUnused ? (
-                              <Badge variant="default">{t('remoteRuleSets.automatically_unused')}</Badge>
-                            ) : (
-                              <EnabledSwitch
-                                checked={set.enabled}
-                                aria-label={set.name}
-                                loading={togglingIds.has(set.id)}
-                                onClick={() => void handleToggle(set, section.targetEnabled)}
-                                disabled={!section.targetEnabled && !set.enabled}
-                              />
-                            )}
                             <div className={styles.cardTitle}>{set.name}</div>
+                            <div className={styles.cardActions}>
+                              {automaticallyUnused ? (
+                                <Badge variant="default">{t('remoteRuleSets.automatically_unused')}</Badge>
+                              ) : (
+                                <EnabledSwitch
+                                  checked={set.enabled}
+                                  aria-label={set.name}
+                                  loading={toggling}
+                                  onClick={() => void handleToggle(set, section.targetEnabled)}
+                                  disabled={rowBusy || (!section.targetEnabled && !set.enabled)}
+                                />
+                              )}
+                              {editable ? (
+                                <>
+                                  <IconActionButton action="edit" disabled={rowBusy} onClick={() => openEdit(set)} />
+                                  <IconActionButton
+                                    action="delete"
+                                    loading={deleting}
+                                    disabled={rowBusy}
+                                    aria-label={`${t('common.delete')}: ${set.name}`}
+                                    onClick={() => void handleDelete(set)}
+                                  />
+                                </>
+                              ) : !automaticallyUnused ? (
+                                <Button variant="ghost" size="sm" onClick={() => openTargetOverride(set)}>
+                                  {t('remoteRuleSets.change_target')}
+                                </Button>
+                              ) : null}
+                            </div>
                           </div>
                           <div className={styles.meta}>
-                            <Badge variant="info">{ruleSetBadgeLabel(set, t)}</Badge>
-                            <Badge variant="default">{ruleSetBehaviorLabel(set.behavior, t)}</Badge>
-                            <Badge variant="default">{set.updateInterval}h</Badge>
-                            {set.sourceId && !set.sourceMissing && <Badge variant="success">{t('remoteRuleSets.subscription_linked')}</Badge>}
-                            {set.sourceMissing && <Badge variant="warning">{t('remoteRuleSets.subscription_missing')}</Badge>}
-                            {overrideCount > 0 && <Badge variant="success">{t('remoteRuleSets.source_override_badge', { count: overrideCount })}</Badge>}
-                            {compatibilityTarget && <CompatibilityBadge mode={getRemoteRuleSetCompatibilityMode(compatibilityTarget, set)} />}
+                            <span className={styles.metaText}>{metaSummary}</span>
+                            {!editable && !automaticallyUnused && (
+                              <Badge variant="default">{t('remoteRuleSets.system_managed')}</Badge>
+                            )}
                             {set.targetOverrideGroupId && (
                               <Badge variant="purple">
                                 {t('remoteRuleSets.target_override_badge', {
@@ -642,22 +577,6 @@ export function RemoteRuleSets() {
                             </div>
                           )}
                           {notes && <div className={styles.notes}>{notes}</div>}
-                          <div className={styles.cardActions}>
-                            {editable ? (
-                              <>
-                                <IconActionButton action="edit" onClick={() => openEdit(set)} />
-                                <IconActionButton action="delete" aria-label={`${t('common.delete')}: ${set.name}`} onClick={() => void handleDelete(set)} />
-                              </>
-                            ) : (
-                              <>
-                                {!automaticallyUnused && (
-                                  <Button variant="ghost" size="sm" onClick={() => openTargetOverride(set)}>{t('remoteRuleSets.change_target')}</Button>
-                                )}
-                                <Button variant="ghost" size="sm" onClick={() => openEdit(set, undefined, true)}>{t('remoteRuleSets.configure_native_sources')}</Button>
-                                <Badge variant="default">{t('remoteRuleSets.system_managed')}</Badge>
-                              </>
-                            )}
-                          </div>
                         </Card>
                       )
                     })}
@@ -671,12 +590,13 @@ export function RemoteRuleSets() {
 
       <FormModal
         open={targetOverrideSet !== null}
+        dirty={targetOverrideDirty}
         onClose={closeTargetOverride}
         onSave={saveTargetOverride}
         saving={savingTargetOverride}
         title={t('remoteRuleSets.target_override_title', { name: targetOverrideSet?.name ?? '' })}
       >
-        <FormError error={targetOverrideError} />
+        {targetOverrideError != null && <ErrorNotice error={targetOverrideError} />}
         <SelectField
           id="remote-rule-set-target-override"
           label={t('remoteRuleSets.new_destination')}
@@ -701,172 +621,137 @@ export function RemoteRuleSets() {
         onClose={closeFormModal}
         onSave={handleSave}
         saving={modal.saving}
-        title={editingManagedSet
-          ? t('remoteRuleSets.configure_managed_sources_title', { name: editingSet?.name ?? '' })
-          : editingSet ? t('remoteRuleSets.edit_supplement') : t('remoteRuleSets.add_supplement')}
+        size="lg"
+        title={editingSet ? t('remoteRuleSets.edit_supplement') : t('remoteRuleSets.add_supplement')}
       >
-        <FormError error={typeof modal.error === 'string' ? modal.error : null} />
+        {modal.error != null && <ErrorNotice error={modal.error} />}
         {!editingSet && (
           <div className={styles.presetSection}>
-            <SelectField
-              id="remote-rule-set-preset"
-              label={t('remoteRuleSets.source_selection_label')}
-              hint={t('remoteRuleSets.preset_help')}
-              value={selectedSourceId ? `source:${selectedSourceId}` : selectedCatalogItemKey}
-              onChange={e => void handleSourceOptionChange(e.target.value)}
-            >
-              <option value="">{t('remoteRuleSets.manual_url_option')}</option>
-              {sources.length > 0 && (
-                <optgroup label={t('remoteRuleSets.subscription_sources')}>
-                  {sources.map(source => <option key={source.id} value={`source:${source.id}`}>{source.name}</option>)}
-                </optgroup>
-              )}
-              {catalogLoading && <option disabled>{t('common.loading')}</option>}
-              {quixoticCatalog && (
-                <optgroup label="QuixoticHeart">
-                  {quixoticCatalog.items.map(item => (
-                    <option key={item.id} value={`catalog:${encodeURIComponent(item.id)}`}>{item.name}</option>
-                  ))}
-                </optgroup>
-              )}
-            </SelectField>
-            <FormError error={catalogError ? `${t('remoteRuleSets.quixotic_load_error')}: ${catalogError}` : null} />
-            {selectedSourceId && (
-              <div>
+            <div className={styles.presetField}>
+              <label htmlFor="remote-rule-set-preset" className={formFieldStyles.label}>
+                {t('remoteRuleSets.source_selection_label')}
+              </label>
+              <div className={styles.presetRow}>
                 <SelectField
-                  id="remote-rule-set-source-candidate"
-                  label={t('remoteRuleSets.subscription_rule_set')}
-                  value={form.sourceRuleSetKey ?? ''}
-                  disabled={loadingSourceCandidates}
-                  onChange={e => applySourceCandidate(e.target.value)}
+                  id="remote-rule-set-preset"
+                  value={selectedSourceId ? `source:${selectedSourceId}` : selectedCatalogItemKey}
+                  onChange={e => void handleSourceOptionChange(e.target.value)}
                 >
-                  <option value="">{t(loadingSourceCandidates ? 'common.loading' : 'remoteRuleSets.select_subscription_rule_set')}</option>
-                  {sourceCandidates.map(candidate => {
-                    const alreadyAdded = sets.some(s => s.sourceId === selectedSourceId && s.sourceRuleSetKey === candidate.key)
-                    return (
-                      <option key={candidate.key} value={candidate.key} disabled={alreadyAdded}>
-                        {candidate.name} · {candidate.upstreamTarget ?? t('remoteRuleSets.unreferenced')}
-                        {alreadyAdded ? ` · ${t('remoteRuleSets.already_added')}` : ''}
-                      </option>
-                    )
-                  })}
+                  <option value="">{t('remoteRuleSets.manual_url_option')}</option>
+                  {sources.length > 0 && (
+                    <optgroup label={t('remoteRuleSets.subscription_sources')}>
+                      {sources.map(source => <option key={source.id} value={`source:${source.id}`}>{source.name}</option>)}
+                    </optgroup>
+                  )}
+                  {quixoticCatalog && (
+                    <optgroup label="QuixoticHeart">
+                      {quixoticCatalog.items.map(item => (
+                        <option key={item.id} value={`catalog:${encodeURIComponent(item.id)}`}>{item.name}</option>
+                      ))}
+                    </optgroup>
+                  )}
                 </SelectField>
-                <FormError error={sourceCandidateError} />
-                {!loadingSourceCandidates && !sourceCandidateError && sourceCandidates.length === 0 && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={catalogRefreshing}
+                  onClick={() => void refreshCatalog()}
+                  className={styles.refreshCatalogBtn}
+                >
+                  {t('remoteRuleSets.refresh_catalog')}
+                </Button>
+              </div>
+              <p className={formFieldStyles.helperText}>{t('remoteRuleSets.preset_help')}</p>
+            </div>
+            {catalogError != null && <ErrorNotice error={catalogError} />}
+            {selectedSourceId && (
+              <div className={styles.candidateBox}>
+                <div className={styles.candidateHeader}>{t('remoteRuleSets.subscription_rule_set')}</div>
+                {sourceCandidateError != null && <ErrorNotice error={sourceCandidateError} />}
+                {loadingSourceCandidates ? (
+                  <ListSkeleton count={2} />
+                ) : sourceCandidates.length === 0 && !sourceCandidateError ? (
                   <div className={formFieldStyles.helperText}>{t('remoteRuleSets.no_subscription_rule_sets')}</div>
+                ) : (
+                  <div className={styles.candidateList}>
+                    {sourceCandidates.map(candidate => {
+                      const alreadyAdded = sets.some(s => s.url === candidate.url)
+                      const copied = isCopied(candidate.key)
+                      const selected = form.url === candidate.url
+                      return (
+                        <div key={candidate.key} className={`${styles.candidateItem} ${selected ? styles.candidateItemSelected : ''}`}>
+                          <div className={styles.candidateInfo}>
+                            <div className={styles.candidateTitleRow}>
+                              <strong>{candidate.name}</strong>
+                              <span className={styles.candidateMeta}>
+                                {[candidate.format, ruleSetBehaviorLabel(candidate.behavior, t)].join(' · ')}
+                              </span>
+                              {candidate.upstreamTarget && <Badge variant="purple">{candidate.upstreamTarget}</Badge>}
+                              {alreadyAdded && <Badge variant="default">{t('remoteRuleSets.already_added')}</Badge>}
+                            </div>
+                            <code className={styles.candidateUrl}>{candidate.url}</code>
+                          </div>
+                          <div className={styles.candidateActions}>
+                            <IconActionButton
+                              type="button"
+                              action={copied ? 'copied' : 'copy'}
+                              aria-label={t(copied ? 'common.copied' : 'remoteRuleSets.copy_candidate_url', { name: candidate.name })}
+                              onClick={() => void copy(candidate.url, candidate.key)}
+                            />
+                            <Button
+                              type="button"
+                              variant={selected ? 'primary' : 'secondary'}
+                              size="sm"
+                              onClick={() => applySourceCandidate(candidate)}
+                            >
+                              {t('remoteRuleSets.fill_candidate')}
+                            </Button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
                 )}
               </div>
             )}
           </div>
         )}
-        {editingManagedSet ? (
-          <div className={styles.managedSourceNotice}>
-            <strong>{form.name}</strong>
-            <span>{t('remoteRuleSets.managed_sources_help')}</span>
-          </div>
-        ) : (
-          <Input label={t('common.name')} value={form.name} onChange={e => modal.setField('name', e.target.value)} />
-        )}
-        {formPresetId || formSourceLinked ? (
-          <div>
-            <label className={formFieldStyles.label}>{t('remoteRuleSets.source_label')}</label>
-            <div className={formFieldStyles.helperText}>
-              {formPresetId
-                ? t(editingManagedSet ? 'remoteRuleSets.managed_preset_source_help' : 'remoteRuleSets.preset_source_help', { presetId: formPresetId })
-                : t('remoteRuleSets.subscription_source_linked', {
-                    source: sources.find(s => s.id === form.sourceId)?.name ?? form.sourceId,
-                    ruleSet: form.sourceRuleSetKey,
-                  })}
-            </div>
-          </div>
-        ) : (
-          <>
-            <Input label="URL" value={form.url} onChange={e => handleDefaultSourceUrlChange(e.target.value)} />
-            <SelectField
-              id="remote-rule-set-format"
-              label={t('remoteRuleSets.format_label')}
-              value={form.format}
-              onChange={e => modal.setField('format', e.target.value as RuleSetFormat)}
-              options={RULE_SET_FORMAT_OPTIONS}
-              hint={selectedFormatOption ? t('remoteRuleSets.export_targets', { targets: selectedFormatOption.exportTargets }) : undefined}
-            />
-            <SelectField
-              id="remote-rule-set-behavior"
-              label={t('remoteRuleSets.behavior_label')}
-              value={form.behavior}
-              onChange={e => modal.setField('behavior', e.target.value as RuleSetBehavior)}
-              options={RULE_SET_BEHAVIOR_OPTIONS.map(o => ({ value: o.value, label: t(o.labelKey) }))}
-              hint={t('remoteRuleSets.behavior_help')}
-            />
-          </>
-        )}
-        <details
-          className={styles.sourceOverrides}
-          open={sourceOverridesExpanded}
-          onToggle={e => setSourceOverridesExpanded(e.currentTarget.open)}
+        <Input label={t('common.name')} value={form.name} onChange={e => modal.setField('name', e.target.value)} />
+        <Input label="URL" value={form.url} onChange={e => modal.setField('url', e.target.value)} />
+        <SelectField
+          id="remote-rule-set-format"
+          label={t('remoteRuleSets.format_label')}
+          value={form.format}
+          onChange={e => modal.setField('format', e.target.value as RuleSetFormat)}
+          options={RULE_SET_FORMAT_OPTIONS}
+          hint={selectedFormatOption ? t('remoteRuleSets.export_targets', { targets: selectedFormatOption.exportTargets }) : undefined}
+        />
+        <SelectField
+          id="remote-rule-set-behavior"
+          label={t('remoteRuleSets.behavior_label')}
+          value={form.behavior}
+          onChange={e => modal.setField('behavior', e.target.value as RuleSetBehavior)}
+          options={RULE_SET_BEHAVIOR_OPTIONS.map(o => ({ value: o.value, label: t(o.labelKey) }))}
+          hint={t('remoteRuleSets.behavior_help')}
+        />
+        <SelectField
+          id="remote-rule-set-target"
+          label={t('remoteRuleSets.traffic_destination')}
+          hint={t('remoteRuleSets.traffic_destination_help')}
+          value={form.targetGroupId}
+          onChange={e => modal.setField('targetGroupId', e.target.value)}
         >
-          <summary>{t('remoteRuleSets.source_overrides_title')}</summary>
-          <div className={formFieldStyles.helperText}>{t('remoteRuleSets.source_overrides_help')}</div>
-          <div className={styles.sourceOverrideBulkActions}>
-            {discoverableSourceOverrides.length > 0 && (
-              <Button variant="secondary" size="sm" onClick={handleDiscoverSourceOverrides}>
-                {t('remoteRuleSets.source_override_discover', { count: discoverableSourceOverrides.length })}
-              </Button>
-            )}
-            {Object.keys(autoDiscoveredSourceOverrides).length > 0 && (
-              <span className={styles.sourceOverrideDiscoveryNotice}>
-                {t('remoteRuleSets.source_override_discovered', { count: Object.keys(autoDiscoveredSourceOverrides).length })}
-              </span>
-            )}
-          </div>
-          <div className={styles.sourceOverrideGrid}>
-            {FULL_CONFIG_EXPORT_FORMATS.map(target => (
-              <div className={styles.sourceOverrideField} key={target}>
-                <Input
-                  label={t('remoteRuleSets.source_override_label', { client: t(`export.formats.${target}`) })}
-                  type="url"
-                  placeholder={t('remoteRuleSets.source_override_placeholder')}
-                  value={form.sourceOverrides[target] ?? ''}
-                  autoFocus={sourceOverrideFocusTarget === target}
-                  onChange={e => handleSourceOverrideChange(target, e.target.value)}
-                />
-              </div>
-            ))}
-          </div>
-        </details>
-
-        {!editingManagedSet && (
-          <>
-            <SelectField
-              id="remote-rule-set-target"
-              label={t('remoteRuleSets.traffic_destination')}
-              hint={t('remoteRuleSets.traffic_destination_help')}
-              value={form.targetGroupId}
-              onChange={e => modal.setField('targetGroupId', e.target.value)}
-            >
-              <option value="">{t('remoteRuleSets.default_target')}</option>
-              {targetGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
-            </SelectField>
-            {!formSourceLinked && (
-              <Input label={t('remoteRuleSets.update_interval')} type="number" min="1" value={form.updateInterval} onChange={e => modal.setField('updateInterval', Number(e.target.value))} />
-            )}
-            <Input label={t('common.notes')} value={form.notes ?? ''} onChange={e => modal.setField('notes', e.target.value)} />
-            <CheckboxField label={t('common.enabled')} checked={form.enabled} onChange={e => modal.setField('enabled', e.target.checked)} />
-          </>
-        )}
+          <option value="">{t('remoteRuleSets.default_target')}</option>
+          {targetGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+        </SelectField>
+        <Input label={t('remoteRuleSets.update_interval')} type="number" min="1" value={form.updateInterval} onChange={e => modal.setField('updateInterval', Number(e.target.value))} />
+        <Input label={t('common.notes')} value={form.notes ?? ''} onChange={e => modal.setField('notes', e.target.value)} />
+        <CheckboxField label={t('common.enabled')} checked={form.enabled} onChange={e => modal.setField('enabled', e.target.checked)} />
       </FormModal>
     </div>
   )
 }
-
-function CompatibilityBadge({ mode }: { mode: Exclude<CompatibilityMode, 'all'> }) {
-  const { t } = useTranslation()
-  const variant = mode === 'direct' ? 'success' : mode === 'converted' ? 'info' : 'error'
-  return <Badge variant={variant}>{t(`remoteRuleSets.preview_mode_${mode}`)}</Badge>
-}
-
-const isSourceOverrideTarget = (value: string | null): value is RemoteRuleSetSourceOverrideTarget =>
-  value !== null && FULL_CONFIG_EXPORT_FORMATS.some(target => target === value)
 
 const canEditRemoteRuleSet = (set: Pick<RemoteRuleSet, 'presetSource' | 'presetId'>): boolean =>
   !(set.presetSource && set.presetId)
@@ -917,23 +802,6 @@ function filterRuleSetSections<T extends { groupName: string; sets: RemoteRuleSe
       : section.sets.filter(set =>
           [set.name, set.url, set.format, set.behavior, visibleRemoteRuleSetNotes(set.notes) ?? '']
             .some(value => value.toLocaleLowerCase().includes(normalizedQuery)))
-    return matchingSets.length > 0 ? [{ ...section, sets: matchingSets }] : []
-  })
-}
-
-function countCompatibilityModes<T extends { sets: RemoteRuleSet[] }>(sections: T[], target: ExportFormat | '') {
-  const counts = { direct: 0, converted: 0, unsupported: 0 }
-  if (!target) return counts
-  for (const section of sections) {
-    for (const set of section.sets) counts[getRemoteRuleSetCompatibilityMode(target, set)] += 1
-  }
-  return counts
-}
-
-function filterSectionsByCompatibility<T extends { sets: RemoteRuleSet[] }>(sections: T[], target: ExportFormat | '', mode: CompatibilityMode): T[] {
-  if (!target || mode === 'all') return sections
-  return sections.flatMap(section => {
-    const matchingSets = section.sets.filter(set => getRemoteRuleSetCompatibilityMode(target, set) === mode)
     return matchingSets.length > 0 ? [{ ...section, sets: matchingSets }] : []
   })
 }

@@ -19,7 +19,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 const timestamps = { createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
-const collection: NodeCollection = { id: 'c1', name: 'C1', sourceIds: [], nodeIds: [], filters: [], renames: [], dedup: 'name', sort: 'name', enabled: true, ...timestamps }
+const collection: NodeCollection = { id: 'c1', name: 'C1', sourceIds: [], nodeIds: [], filters: [], dedup: 'name', sort: 'name', enabled: true, ...timestamps }
 const node: ProxyNode = { id: 'n1', sourceId: 's1', name: 'N1', protocol: 'trojan', server: 'example.com', port: 443, enabled: true, tags: [], rawConfig: {}, parsedConfig: { protocol: 'trojan', server: 'example.com', port: 443, extra: {} }, isManual: true, ...timestamps }
 const group: ProxyGroup = { id: 'g1', name: 'G1', type: 'select', collectionIds: [], groupIds: [], builtins: [], enabled: true, order: 1, isBuiltin: false, ...timestamps }
 const rule: ProxyRule = { id: 'r1', type: 'DOMAIN', payload: 'example.com', targetGroupId: 'g1', enabled: true, order: 1, compatibility: [], ...timestamps }
@@ -48,6 +48,7 @@ describe('Zustand API stores', () => {
     expect(await state.previewCollection('c1')).toEqual([node])
     await state.deleteCollection('c1')
     expect(useCollectionsStore.getState().collections).toEqual([])
+    expect(useCollectionsStore.getState().previews).toEqual({})
     const failure = new Error('offline')
     vi.mocked(api.collections.list).mockRejectedValue(failure)
     await state.fetchCollections()

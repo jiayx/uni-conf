@@ -24,12 +24,8 @@ export function remediationAction(
   }
 
   const edit = remediation.id ? `edit=${encodeURIComponent(remediation.id)}` : ''
-  const sourceOverride = remediation.target === 'remote-rule-sets' && remediation.sourceOverrideTarget
-    ? `nativeSource=${encodeURIComponent(remediation.sourceOverrideTarget)}`
-    : ''
-  const query = [edit, sourceOverride].filter(Boolean).join('&')
   return {
-    to: `/${remediation.target}${query ? `?${query}` : ''}`,
+    to: `/${remediation.target}${edit ? `?${edit}` : ''}`,
     labelKey: `preview.fix_${remediation.target.replaceAll('-', '_')}`,
   }
 }

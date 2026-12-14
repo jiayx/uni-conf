@@ -1,5 +1,33 @@
 .page { display: flex; flex-direction: column; gap: 1.25rem; animation: fadeIn var(--transition-normal) ease; }
 .pageLg { display: flex; flex-direction: column; gap: 1.5rem; animation: fadeIn var(--transition-normal) ease; }
-.loading { color: var(--color-text-secondary); padding: 2rem; text-align: center; }
-.errorBanner { padding: 0.75rem 1rem; background: var(--color-error-subtle); color: var(--color-error); border-radius: var(--radius-md); font-size: 0.875rem; line-height: 1.45; }
-.successBanner { padding: 0.75rem 1rem; background: var(--color-success-subtle); color: var(--color-success); border-radius: var(--radius-md); font-size: 0.875rem; line-height: 1.45; }
+.tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  width: fit-content;
+  max-width: 100%;
+}
+.tab {
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: background var(--transition-fast), color var(--transition-fast);
+  white-space: nowrap;
+}
+.tab:hover { color: var(--color-text-primary); }
+.tabActive {
+  background: var(--color-surface);
+  color: var(--color-accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+@media (max-width: 640px) {
+  .tabs { width: 100%; }
+  .tab { flex: 1; text-align: center; min-height: 44px; padding: 0.5rem 0.75rem; }
+}

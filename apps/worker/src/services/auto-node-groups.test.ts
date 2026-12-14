@@ -201,8 +201,6 @@ function makeSettings(patch: Partial<AppSettings>): AppSettings {
     routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
     exportNodeNamingMode: 'smart',
     dnsRealIpDomains: [],
-    showCompatibilityWarnings: true,
-    ruleSetConversionPolicy: 'compatible',
     enableAutoRefresh: true,
     autoRefreshInterval: 240,
     autoNodeGroupsEnabled: true,

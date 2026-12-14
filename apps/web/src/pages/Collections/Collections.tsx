@@ -1,5 +1,5 @@
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
 import { Button } from '@/components/ui/Button/Button'
@@ -9,7 +9,9 @@ import { Input } from '@/components/ui/Input/Input'
 import { Badge } from '@/components/ui/Badge/Badge'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
-import { CheckboxField, formFieldStyles, SelectField } from '@/components/ui/FormFields/FormFields'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { CardGridSkeleton, FormSkeleton, TableSkeleton } from '@/components/ui/Skeleton/Skeleton'
+import { CheckboxField, SelectField } from '@/components/ui/FormFields/FormFields'
 import { MultiSelect } from '@/components/ui/MultiSelect/MultiSelect'
 import { PlusIcon } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
@@ -18,33 +20,34 @@ import { useGroupsStore } from '@/store/groups.store'
 import { useNodesStore } from '@/store/nodes.store'
 import { useSourcesStore } from '@/store/sources.store'
 import { useSettingsStore } from '@/store/settings.store'
+import { toast } from '@/store/toast.store'
 import { api } from '@/lib/api'
 import {
   buildAutoNodeGroupKeysForSuggestions,
   buildAutoNodeGroupSettingsPatch,
+  buildAutoNodeGroupTypeSettingsPatch,
   buildAutoNodeTagSuggestions,
   parseAutoNodeGroupKey,
   toggleAllAutoNodeGroupScopes,
   type AutoNodeGroupMarker,
 } from '@/core/collections/auto-node-settings'
-import { buildSourceGroupSuggestions, mapUpstreamGroupType } from '@/core/collections/source-group-suggestions'
 import { formValuesEqual, useUnsavedChangesGuard } from '@/core/forms/use-unsaved-changes'
 import { useFormModal } from '@/core/hooks/useFormModal'
 import { useRowAction } from '@/core/hooks/useRowAction'
 import { toggleSetItem, useSetToggle } from '@/core/hooks/useSetToggle'
+import { useRequestedEdit } from '@/core/navigation/use-requested-edit'
 import {
   AUTO_NODE_GROUP_PREFIX,
   DEFAULT_NODE_POOL_COLLECTION_ID,
   DEFAULT_NODE_POOL_PREFIX,
-  makeSourceNodeGroupMarker,
 } from '@uni-conf/shared'
 import type {
+  AppSettingsPatch,
   DedupStrategy,
   FilterOperator,
   GroupType,
   NodeCollection,
   NodeFilter,
-  NodeRename,
   ProxyNode,
   SortStrategy,
 } from '@uni-conf/types'
@@ -59,7 +62,6 @@ interface AutoEditorSnapshot {
   autoCountries: string[]
   autoTags: string[]
   autoTypes: GeneratedGroupType[]
-  sourceGroupKeys: string[]
   includeFlag: boolean
 }
 
@@ -100,15 +102,6 @@ const SORT_OPTIONS: Array<{ value: SortStrategy; labelKey: string }> = [
   { value: 'protocol', labelKey: 'collections.sort_protocol' },
   { value: 'manual', labelKey: 'collections.sort_manual' },
 ]
-const RENAME_TYPES: Array<{ value: NodeRename['type']; labelKey: string }> = [
-  { value: 'replace', labelKey: 'collections.rename_type_replace' },
-  { value: 'regex', labelKey: 'collections.rename_type_regex' },
-  { value: 'prefix', labelKey: 'collections.rename_type_prefix' },
-  { value: 'suffix', labelKey: 'collections.rename_type_suffix' },
-  { value: 'strip_emoji', labelKey: 'collections.rename_type_strip_emoji' },
-  { value: 'standardize_country', labelKey: 'collections.rename_type_standardize_country' },
-  { value: 'auto_number', labelKey: 'collections.rename_type_auto_number' },
-]
 
 const createEmptyEditor = (): CollectionEditorState => ({
   groupType: 'url-test',
@@ -117,10 +110,8 @@ const createEmptyEditor = (): CollectionEditorState => ({
     sourceIds: [],
     nodeIds: [],
     filters: [],
-    renames: [],
     dedup: 'name',
     sort: 'country',
-    sortCountryOrder: [],
     enabled: true,
     notes: '',
   },
@@ -130,14 +121,12 @@ function createAutoEditorSnapshot(
   autoCountries: ReadonlySet<string>,
   autoTags: ReadonlySet<string>,
   autoTypes: ReadonlySet<GeneratedGroupType>,
-  sourceGroupKeys: ReadonlySet<string>,
   includeFlag: boolean,
 ): AutoEditorSnapshot {
   return {
     autoCountries: [...autoCountries].sort(),
     autoTags: [...autoTags].sort(),
     autoTypes: [...autoTypes].sort(),
-    sourceGroupKeys: [...sourceGroupKeys].sort(),
     includeFlag,
   }
 }
@@ -150,12 +139,20 @@ export function Collections() {
     fetchCollections, deleteCollection, previewCollection,
   } = useCollectionsStore()
   const { groups, fetchGroups } = useGroupsStore()
-  const { nodes, fetchNodes } = useNodesStore()
+  const { nodes, loading: nodesLoading, fetchNodes } = useNodesStore()
   const { sources, fetchSources } = useSourcesStore()
-  const { applySettings } = useSettingsStore()
+  const {
+    autoNodeGroupsEnabled,
+    autoNodeGroupTypes,
+    autoNodeGroupIncludeFlag,
+    applySettings,
+  } = useSettingsStore()
 
   const modal = useFormModal<CollectionEditorState, NodeCollection>(createEmptyEditor)
+  const { openEdit: openModalEdit } = modal
   const rowAction = useRowAction()
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
+  const [savingAutoQuick, setSavingAutoQuick] = useState(false)
   const [openingAuto, setOpeningAuto] = useState(false)
   const [loadingPreviewIds, setLoadingPreviewIds] = useState<Set<string>>(() => new Set())
   const [requestedPreviewIds, setRequestedPreviewIds] = useState<Set<string>>(() => new Set())
@@ -166,15 +163,14 @@ export function Collections() {
   const [selectedAutoCountries, toggleAutoCountry, setSelectedAutoCountries] = useSetToggle<string>()
   const [selectedAutoTags, toggleAutoTag, setSelectedAutoTags] = useSetToggle<string>()
   const [selectedAutoTypes, toggleAutoType, setSelectedAutoTypes] = useSetToggle<GeneratedGroupType>(['url-test'])
-  const [selectedSourceGroupKeys, toggleSourceGroupKey, setSelectedSourceGroupKeys] = useSetToggle<string>()
   const [autoNamesIncludeFlag, setAutoNamesIncludeFlag] = useState(true)
   const [autoApplying, setAutoApplying] = useState(false)
   const [initialAutoEditor, setInitialAutoEditor] = useState<AutoEditorSnapshot>(() =>
-    createAutoEditorSnapshot(new Set(), new Set(), new Set(['url-test']), new Set(), true),
+    createAutoEditorSnapshot(new Set(), new Set(), new Set(['url-test']), true),
   )
 
   const autoEditorDirty = showAutoModal && !formValuesEqual(
-    createAutoEditorSnapshot(selectedAutoCountries, selectedAutoTags, selectedAutoTypes, selectedSourceGroupKeys, autoNamesIncludeFlag),
+    createAutoEditorSnapshot(selectedAutoCountries, selectedAutoTags, selectedAutoTypes, autoNamesIncludeFlag),
     initialAutoEditor,
   )
   const autoSelectionMissingType = selectedAutoTypes.size === 0
@@ -186,7 +182,20 @@ export function Collections() {
     void fetchGroups()
     void fetchSources()
     void fetchNodes()
-  }, [fetchCollections, fetchGroups, fetchNodes, fetchSources])
+    void api.settings.get()
+      .then(settings => {
+        applySettings(settings)
+        setSettingsLoaded(true)
+      })
+      .catch(error => {
+        toast.error(error)
+        setSettingsLoaded(true)
+      })
+  }, [applySettings, fetchCollections, fetchGroups, fetchNodes, fetchSources])
+
+  useEffect(() => {
+    if (loadError != null && collections.length > 0) toast.error(loadError)
+  }, [loadError, collections.length])
 
   useEffect(() => {
     const missingIds = collections
@@ -236,7 +245,10 @@ export function Collections() {
   const allRecognizedCountriesSelected = countrySuggestions.length > 0
     && countrySuggestions.every(item => selectedAutoCountries.has(item.countryCode))
   const tagSuggestions = useMemo(() => buildAutoNodeTagSuggestions(nodes), [nodes])
-  const sourceGroupSuggestions = useMemo(() => buildSourceGroupSuggestions(sources, nodes, collections), [collections, nodes, sources])
+  const editableCollections = useMemo(
+    () => collections.filter(collection => !isAutoNodeGroup(collection) && !isDefaultNodePool(collection)),
+    [collections],
+  )
 
   const { form, groupType: manualGroupType } = modal.form
   const setForm = (updater: (current: CollectionForm) => CollectionForm) =>
@@ -244,12 +256,31 @@ export function Collections() {
   const setFormField = <K extends keyof CollectionForm>(key: K, value: CollectionForm[K]) =>
     setForm(current => ({ ...current, [key]: value }))
 
+  const saveQuickAutoSettings = async (patch: AppSettingsPatch) => {
+    if (!settingsLoaded || savingAutoQuick) return
+    setSavingAutoQuick(true)
+    try {
+      const updated = await api.settings.update(patch)
+      applySettings(updated)
+      await Promise.all([fetchCollections(), fetchGroups()])
+    } catch (error) {
+      toast.error(error)
+    } finally {
+      setSavingAutoQuick(false)
+    }
+  }
+
   const openAutoGenerate = async () => {
     setOpeningAuto(true)
-    rowAction.setError(null)
     try {
-      const settings = await api.settings.get()
+      const [settings] = await Promise.all([
+        api.settings.get(),
+        nodes.length === 0 ? fetchNodes() : Promise.resolve(),
+      ])
       applySettings(settings)
+      const latestNodes = useNodesStore.getState().nodes
+      const latestCountrySuggestions = buildCountrySuggestions(latestNodes)
+      const latestTagSuggestions = buildAutoNodeTagSuggestions(latestNodes)
       const configuredTypes = settings.autoNodeGroupsEnabled ? settings.autoNodeGroupTypes : []
       const existingKeys = new Set(
         collections.map(c => parseAutoNodeGroupMarker(c.notes)?.key).filter((k): k is string => Boolean(k)),
@@ -260,8 +291,8 @@ export function Collections() {
         : configuredKeys ?? (existingKeys.size > 0
             ? existingKeys
             : buildAutoNodeGroupKeysForSuggestions({
-                countryCodes: countrySuggestions.map(item => item.countryCode),
-                tagKeys: tagSuggestions.map(item => item.key),
+                countryCodes: latestCountrySuggestions.map(item => item.countryCode),
+                tagKeys: latestTagSuggestions.map(item => item.key),
                 types: configuredTypes.length > 0 ? configuredTypes : (['url-test'] as GeneratedGroupType[]),
               }))
       const defaultTypes = new Set<GeneratedGroupType>(configuredTypes.filter(isGeneratedGroupType))
@@ -277,40 +308,38 @@ export function Collections() {
       const nextTypes: Set<GeneratedGroupType> = defaultTypes.size > 0
         ? defaultTypes
         : settings.autoNodeGroupsEnabled ? new Set<GeneratedGroupType>(['url-test']) : new Set<GeneratedGroupType>()
-      const nextSourceGroupKeys = new Set<string>()
       setSelectedAutoCountries(defaultCountries)
       setSelectedAutoTags(defaultTags)
       setSelectedAutoTypes(nextTypes)
-      setSelectedSourceGroupKeys(nextSourceGroupKeys)
       setAutoNamesIncludeFlag(settings.autoNodeGroupIncludeFlag)
-      setInitialAutoEditor(createAutoEditorSnapshot(defaultCountries, defaultTags, nextTypes, nextSourceGroupKeys, settings.autoNodeGroupIncludeFlag))
+      setInitialAutoEditor(createAutoEditorSnapshot(defaultCountries, defaultTags, nextTypes, settings.autoNodeGroupIncludeFlag))
       setAutoError(null)
       setShowAutoModal(true)
     } catch (error) {
-      rowAction.setError(error)
+      toast.error(error)
     } finally {
       setOpeningAuto(false)
     }
   }
 
-  const openEdit = (collection: NodeCollection) => {
+  const openEdit = useCallback((collection: NodeCollection) => {
     const linkedGroup = groups.find(group => group.collectionIds.includes(collection.id) && isGeneratedGroupType(group.type))
-    modal.openEdit(collection, {
+    openModalEdit(collection, {
       groupType: linkedGroup && isGeneratedGroupType(linkedGroup.type) ? linkedGroup.type : 'url-test',
       form: {
         name: collection.name,
         sourceIds: collection.sourceIds,
         nodeIds: collection.nodeIds,
         filters: collection.filters,
-        renames: collection.renames,
         dedup: collection.dedup,
         sort: collection.sort,
-        sortCountryOrder: collection.sortCountryOrder ?? [],
         enabled: collection.enabled,
         notes: collection.notes ?? '',
       },
     })
-  }
+  }, [groups, openModalEdit])
+
+  useRequestedEdit(editableCollections, openEdit, undefined, loading)
 
   const handleSave = async () => {
     const payload: CollectionForm = {
@@ -330,7 +359,15 @@ export function Collections() {
         ? await api.collections.updateWithGroup(modal.editing.id, payload, manualGroupType)
         : await api.collections.createWithGroup(payload, manualGroupType)
       await Promise.all([fetchCollections(), fetchGroups()])
-      void previewCollection(result.collection.id)
+      setRequestedPreviewIds(current => {
+        if (!current.has(result.collection.id)) return current
+        const next = new Set(current)
+        next.delete(result.collection.id)
+        return next
+      })
+      void previewCollection(result.collection.id).catch(error => {
+        setPreviewErrors(current => ({ ...current, [result.collection.id]: (error as Error).message }))
+      })
       modal.setOpen(false)
       modal.setEditing(null)
       modal.setForm(createEmptyEditor())
@@ -358,11 +395,6 @@ export function Collections() {
     filters: [...c.filters, { id: `filter-${Date.now()}`, field: 'name', operator: 'contains', value: '', enabled: true }],
   }))
 
-  const addRename = () => setForm(c => ({
-    ...c,
-    renames: [...c.renames, { id: `rename-${Date.now()}`, type: 'replace', pattern: '', replacement: '', enabled: true, order: c.renames.length }],
-  }))
-
   const applyAutoGenerate = async () => {
     if (autoSelectionMissingType) {
       setAutoError(new Error(t('collections.group_type_required')))
@@ -381,22 +413,6 @@ export function Collections() {
         includeFlag: autoNamesIncludeFlag,
       }))
       applySettings(updatedSettings)
-      for (const key of selectedSourceGroupKeys) {
-        const suggestion = sourceGroupSuggestions.find(item => item.key === key)
-        if (!suggestion || suggestion.exists || suggestion.nodeIds.length === 0) continue
-        await api.collections.createWithGroup({
-          name: suggestion.name,
-          sourceIds: [],
-          nodeIds: suggestion.nodeIds,
-          filters: [],
-          renames: [],
-          dedup: 'full_config',
-          sort: 'manual',
-          sortCountryOrder: [],
-          enabled: true,
-          notes: makeSourceNodeGroupMarker(suggestion.sourceId, suggestion.groupName),
-        }, mapUpstreamGroupType(suggestion.group.type))
-      }
       await Promise.all([fetchCollections(), fetchGroups()])
       setShowAutoModal(false)
     } catch (error) {
@@ -407,22 +423,66 @@ export function Collections() {
     }
   }
 
+  const actionButtons = (
+    <>
+      <Button variant="secondary" loading={openingAuto} onClick={() => void openAutoGenerate()}>{t('collections.auto_generate')}</Button>
+      <Button onClick={() => modal.openCreate()} icon={<PlusIcon />}>{t('collections.new')}</Button>
+    </>
+  )
+
   return (
     <div className={pageStyles.page}>
       <PageHeader
         title={t('collections.title')}
         description={t('collections.description', { count: collections.length })}
-        actions={
-          <>
-            <Button variant="secondary" loading={openingAuto} onClick={() => void openAutoGenerate()}>{t('collections.auto_generate')}</Button>
-            <Button onClick={() => modal.openCreate()} icon={<PlusIcon />}>{t('collections.new')}</Button>
-          </>
-        }
+        actions={actionButtons}
       />
-      {loadError != null && <ErrorNotice error={loadError} />}
-      {rowAction.error != null && <ErrorNotice error={rowAction.error} />}
+      <Card className={styles.autoSettingsCard}>
+        <div className={styles.autoSettingsHeader}>
+          <div className={styles.autoSettingsTitle}>{t('settings.auto_node_groups')}</div>
+          <Button variant="secondary" size="sm" loading={openingAuto} onClick={() => void openAutoGenerate()}>
+            {t('collections.configure_auto_scopes')}
+          </Button>
+        </div>
+        <div className={styles.autoSettingsControls}>
+          <CheckboxField
+            label={t('settings.auto_node_groups_enabled')}
+            checked={autoNodeGroupsEnabled}
+            disabled={!settingsLoaded || savingAutoQuick}
+            onChange={e => void saveQuickAutoSettings({
+              autoNodeGroupsEnabled: e.target.checked,
+              ...(e.target.checked && autoNodeGroupTypes.length === 0 ? { autoNodeGroupTypes: ['url-test'] } : {}),
+            })}
+          />
+          <CheckboxField
+            label={t('collections.include_flag')}
+            checked={autoNodeGroupIncludeFlag}
+            disabled={!settingsLoaded || savingAutoQuick}
+            onChange={e => void saveQuickAutoSettings({ autoNodeGroupIncludeFlag: e.target.checked })}
+          />
+        </div>
+        <div className={styles.autoTypeRow}>
+          <span className={styles.autoTypeLabel}>{t('settings.auto_node_group_types')}</span>
+          <div className={styles.autoTypeOptions}>
+            {GENERATED_GROUP_TYPES.map(type => (
+              <CheckboxField
+                key={type.value}
+                label={t(type.labelKey)}
+                checked={autoNodeGroupsEnabled && autoNodeGroupTypes.includes(type.value)}
+                disabled={!settingsLoaded || savingAutoQuick}
+                onChange={() => void saveQuickAutoSettings(
+                  buildAutoNodeGroupTypeSettingsPatch(autoNodeGroupsEnabled ? autoNodeGroupTypes : [], type.value),
+                )}
+              />
+            ))}
+          </div>
+        </div>
+      </Card>
+
       {loading && collections.length === 0 ? (
-        <div className={pageStyles.loading}>{t('common.loading')}</div>
+        <CardGridSkeleton count={3} />
+      ) : loadError != null && collections.length === 0 ? (
+        <LoadErrorState error={loadError} onRetry={() => void fetchCollections()} />
       ) : collections.length === 0 ? (
         <EmptyState title={t('collections.empty_title')} description={t('collections.empty_description')} action={{ label: t('collections.new'), onClick: () => modal.openCreate() }} />
       ) : (
@@ -433,6 +493,12 @@ export function Collections() {
             const managedNodeGroup = autoNodeGroup || defaultNodePool
             const previewExpanded = expandedPreviewIds.has(collection.id)
             const nodeCount = previews[collection.id]?.length ?? collection.nodeCount
+            const deleting = rowAction.isBusy(collection.id)
+            const metaSummary = [
+              scopeText(collection, t),
+              optionSummaryLabel('collections.sort_summary', SORT_OPTIONS, collection.sort, t),
+              optionSummaryLabel('collections.dedup_summary', DEDUP_OPTIONS, collection.dedup, t),
+            ].join(' · ')
             return (
               <Card key={collection.id} className={styles.card}>
                 <div className={styles.cardHeader}>
@@ -441,21 +507,21 @@ export function Collections() {
                     {defaultNodePool && <div className={styles.cardNotes}>{t('collections.default_pool_description')}</div>}
                     {collection.notes && !managedNodeGroup && <div className={styles.cardNotes}>{collection.notes}</div>}
                   </div>
-                  <Badge variant={collection.enabled ? 'success' : 'default'}>
-                    {t(collection.enabled ? 'common.enabled' : 'common.disabled')}
-                  </Badge>
+                  {!collection.enabled && (
+                    <Badge variant="default">{t('common.disabled')}</Badge>
+                  )}
                 </div>
 
                 <div className={styles.cardMeta}>
-                  <Badge variant="info">{scopeText(collection, t)}</Badge>
                   <Badge variant={managedNodeGroup ? 'success' : 'default'}>
                     {t(defaultNodePool ? 'collections.system_label' : autoNodeGroup ? 'collections.auto_label' : 'collections.manual_label')}
                   </Badge>
-                  <Badge variant="default">{optionSummaryLabel('collections.sort_summary', SORT_OPTIONS, collection.sort, t)}</Badge>
-                  <Badge variant="default">{optionSummaryLabel('collections.dedup_summary', DEDUP_OPTIONS, collection.dedup, t)}</Badge>
-                  {collection.filters.length > 0 && <Badge variant="warning">{t('collections.filter_count', { count: collection.filters.length })}</Badge>}
-                  {collection.renames.length > 0 && <Badge variant="purple">{t('collections.rename_count', { count: collection.renames.length })}</Badge>}
+                  {collection.filters.length > 0 && (
+                    <Badge variant="warning">{t('collections.filter_count', { count: collection.filters.length })}</Badge>
+                  )}
                 </div>
+
+                <div className={styles.cardMetaText}>{metaSummary}</div>
 
                 <button
                   type="button"
@@ -487,8 +553,8 @@ export function Collections() {
                       <IconActionButton action="edit" onClick={() => openEdit(collection)} />
                       <IconActionButton
                         action="delete"
-                        loading={rowAction.busyId === collection.id}
-                        disabled={rowAction.busyId === collection.id}
+                        loading={deleting}
+                        disabled={deleting}
                         aria-label={t('collections.delete_collection', { name: collection.name })}
                         onClick={() => void handleDeleteCollection(collection)}
                       />
@@ -510,7 +576,7 @@ export function Collections() {
         title={modal.editing ? t('common.edit') : t('collections.new')}
         size="lg"
       >
-        {modal.error != null && <ErrorNotice error={modal.error} className={formFieldStyles.formError} />}
+        {modal.error != null && <ErrorNotice error={modal.error} />}
 
         <div className={styles.formGrid}>
           <Input label={t('common.name')} value={form.name} onChange={e => setFormField('name', e.target.value)} />
@@ -576,27 +642,6 @@ export function Collections() {
             />
           ))}
         </div>
-
-        <div className={styles.section}>
-          <div className={styles.sectionHeader}>
-            <span>{t('collections.renames')}</span>
-            <Button type="button" variant="secondary" size="sm" onClick={addRename}>{t('collections.add_rename')}</Button>
-          </div>
-          {form.renames.length === 0 ? (
-            <div className={styles.inlineEmpty}>{t('collections.no_renames')}</div>
-          ) : form.renames.map((rename, index) => (
-            <RenameRow
-              key={rename.id}
-              index={index}
-              rename={rename}
-              onChange={next => setForm(c => ({ ...c, renames: c.renames.map(item => (item.id === rename.id ? next : item)) }))}
-              onRemove={() => setForm(c => ({
-                ...c,
-                renames: c.renames.filter(item => item.id !== rename.id).map((item, i) => ({ ...item, order: i })),
-              }))}
-            />
-          ))}
-        </div>
       </FormModal>
 
       <FormModal
@@ -605,83 +650,70 @@ export function Collections() {
         onClose={() => { setShowAutoModal(false); setAutoError(null) }}
         onSave={applyAutoGenerate}
         saving={autoApplying}
-        saveDisabled={autoSelectionMissingType}
+        saveDisabled={autoSelectionMissingType || nodesLoading}
         saveLabel={t('common.apply')}
         title={t('collections.auto_generate_title')}
         size="lg"
       >
-        {autoError != null && <ErrorNotice error={autoError} className={formFieldStyles.formError} />}
-        <div className={styles.autoPanel}>
-          <div className={styles.autoSection}>
-            <div className={styles.sectionHeader}>{t('collections.group_type')}</div>
-            <div className={styles.optionListCompact}>
-              {GENERATED_GROUP_TYPES.map(type => (
-                <CheckboxField
-                  key={type.value}
-                  label={t(type.labelKey)}
-                  checked={selectedAutoTypes.has(type.value)}
-                  onChange={() => toggleAutoType(type.value)}
-                />
-              ))}
+        {autoError != null && <ErrorNotice error={autoError} />}
+        {nodesLoading && nodes.length === 0 ? (
+          <FormSkeleton fields={3} />
+        ) : (
+          <div className={styles.autoPanel}>
+            <div className={styles.autoSection}>
+              <div className={styles.sectionHeader}>{t('collections.group_type')}</div>
+              <div className={styles.optionListCompact}>
+                {GENERATED_GROUP_TYPES.map(type => (
+                  <CheckboxField
+                    key={type.value}
+                    label={t(type.labelKey)}
+                    checked={selectedAutoTypes.has(type.value)}
+                    onChange={() => toggleAutoType(type.value)}
+                  />
+                ))}
+              </div>
+              <CheckboxField
+                label={t('collections.include_flag')}
+                checked={autoNamesIncludeFlag}
+                onChange={e => setAutoNamesIncludeFlag(e.target.checked)}
+              />
+              {autoSelectionMissingType && <div className={styles.inlineEmpty}>{t('collections.group_type_required')}</div>}
             </div>
-            <CheckboxField
-              label={t('collections.include_flag')}
-              checked={autoNamesIncludeFlag}
-              onChange={e => setAutoNamesIncludeFlag(e.target.checked)}
+
+            <SuggestionChecklist
+              title={t('collections.recognized_countries')}
+              emptyText={t('collections.no_recognized_countries')}
+              headerAction={countrySuggestions.length > 0 ? (
+                <button
+                  type="button"
+                  className={styles.clearButton}
+                  onClick={() => setSelectedAutoCountries(c => toggleAllAutoNodeGroupScopes(c, countrySuggestions.map(i => i.countryCode)))}
+                >
+                  {t(allRecognizedCountriesSelected ? 'collections.clear_all_countries' : 'collections.select_all_countries')}
+                </button>
+              ) : undefined}
+              items={countrySuggestions.map(item => ({
+                key: item.countryCode,
+                label: item.label,
+                meta: t('collections.node_count', { count: item.count }),
+                checked: selectedAutoCountries.has(item.countryCode),
+                onToggle: () => toggleAutoCountry(item.countryCode),
+              }))}
             />
-            {autoSelectionMissingType && <div className={styles.inlineEmpty}>{t('collections.group_type_required')}</div>}
+
+            <SuggestionChecklist
+              title={t('collections.recognized_tag_pools')}
+              emptyText={t('collections.no_recognized_tag_pools')}
+              items={tagSuggestions.map(item => ({
+                key: item.key,
+                label: item.label,
+                meta: t('collections.node_count', { count: item.count }),
+                checked: selectedAutoTags.has(item.key),
+                onToggle: () => toggleAutoTag(item.key),
+              }))}
+            />
           </div>
-
-          <SuggestionChecklist
-            title={t('collections.recognized_countries')}
-            emptyText={t('collections.no_recognized_countries')}
-            headerAction={countrySuggestions.length > 0 ? (
-              <button
-                type="button"
-                className={styles.clearButton}
-                onClick={() => setSelectedAutoCountries(c => toggleAllAutoNodeGroupScopes(c, countrySuggestions.map(i => i.countryCode)))}
-              >
-                {t(allRecognizedCountriesSelected ? 'collections.clear_all_countries' : 'collections.select_all_countries')}
-              </button>
-            ) : undefined}
-            items={countrySuggestions.map(item => ({
-              key: item.countryCode,
-              label: item.label,
-              meta: t('collections.node_count', { count: item.count }),
-              checked: selectedAutoCountries.has(item.countryCode),
-              onToggle: () => toggleAutoCountry(item.countryCode),
-            }))}
-          />
-
-          <SuggestionChecklist
-            title={t('collections.recognized_tag_pools')}
-            emptyText={t('collections.no_recognized_tag_pools')}
-            items={tagSuggestions.map(item => ({
-              key: item.key,
-              label: item.label,
-              meta: t('collections.node_count', { count: item.count }),
-              checked: selectedAutoTags.has(item.key),
-              onToggle: () => toggleAutoTag(item.key),
-            }))}
-          />
-
-          <SuggestionChecklist
-            title={t('collections.source_groups')}
-            emptyText={t('collections.no_source_groups')}
-            items={sourceGroupSuggestions.map(item => ({
-              key: item.key,
-              label: item.name,
-              meta: item.exists
-                ? t('collections.already_added')
-                : t('collections.source_group_node_count', { selected: item.nodeIds.length, total: item.group.memberNames.length }),
-              checked: item.exists || selectedSourceGroupKeys.has(item.key),
-              disabled: item.exists || item.nodeIds.length === 0,
-              onToggle: () => toggleSourceGroupKey(item.key),
-            }))}
-          />
-
-          <div className={styles.inlineEmpty}>{t('collections.auto_generate_help')}</div>
-        </div>
+        )}
       </FormModal>
     </div>
   )
@@ -790,51 +822,6 @@ function FilterRow({ filter, index, onChange, onRemove }: {
   )
 }
 
-function RenameRow({ rename, index, onChange, onRemove }: {
-  rename: NodeRename
-  index: number
-  onChange: (rename: NodeRename) => void
-  onRemove: () => void
-}) {
-  const { t } = useTranslation()
-  const needsPattern = rename.type === 'replace' || rename.type === 'regex'
-  const needsReplacement = rename.type !== 'strip_emoji' && rename.type !== 'standardize_country' && rename.type !== 'auto_number'
-  const row = index + 1
-  return (
-    <RuleRowShell
-      groupLabel={t('collections.rename_row', { row })}
-      enabledLabel={t('collections.rename_enabled', { row })}
-      removeLabel={t('collections.remove_rename', { row })}
-      enabled={rename.enabled}
-      onToggleEnabled={enabled => onChange({ ...rename, enabled })}
-      onRemove={onRemove}
-    >
-      <SelectField
-        aria-label={t('collections.rename_type', { row })}
-        value={rename.type}
-        onChange={e => onChange({ ...rename, type: e.target.value as NodeRename['type'] })}
-        options={RENAME_TYPES.map(o => ({ value: o.value, label: t(o.labelKey) }))}
-      />
-      <input
-        aria-label={t('collections.rename_pattern', { row })}
-        className={styles.textInput}
-        value={rename.pattern ?? ''}
-        onChange={e => onChange({ ...rename, pattern: e.target.value })}
-        placeholder={t(needsPattern ? 'collections.rename_pattern_placeholder' : 'collections.not_required')}
-        disabled={!needsPattern}
-      />
-      <input
-        aria-label={t('collections.rename_replacement', { row })}
-        className={styles.textInput}
-        value={rename.replacement ?? ''}
-        onChange={e => onChange({ ...rename, replacement: e.target.value })}
-        placeholder={t(needsReplacement ? 'collections.rename_replacement_placeholder' : 'collections.not_required')}
-        disabled={!needsReplacement}
-      />
-    </RuleRowShell>
-  )
-}
-
 function PreviewList({
   nodes, loading, error, onRetry, sourceNameById,
 }: {
@@ -853,7 +840,7 @@ function PreviewList({
           <button type="button" onClick={onRetry}>{t('collections.preview_retry')}</button>
         </div>
       ) : loading ? (
-        <div className={styles.previewEmpty}>{t('collections.preview_loading')}</div>
+        <TableSkeleton rows={3} cols={4} />
       ) : nodes.length === 0 ? (
         <div className={styles.previewEmpty}>{t('collections.preview_empty')}</div>
       ) : (

@@ -31,6 +31,9 @@
 }
 
 .manageButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 2rem;
   height: 2rem;
   flex: 0 0 auto;
@@ -59,10 +62,63 @@
   margin-top: 1rem;
 }
 
+.rowGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.deleteConfirmRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: var(--radius-md);
+  background: var(--color-error-subtle);
+}
+
+.deleteConfirmText {
+  flex: 1;
+  min-width: 12rem;
+  color: var(--color-text-primary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.deleteConfirmActions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
 .error {
   margin-top: 0.75rem;
-  color: var(--color-danger);
+  color: var(--color-error);
   font-size: 0.8125rem;
+}
+
+.sidebarError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.375rem;
+  color: var(--color-error);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.retryLink {
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--color-accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: underline;
 }
 
 @media (max-width: 560px) {

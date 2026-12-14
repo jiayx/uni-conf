@@ -8,6 +8,7 @@ import {
 } from '@uni-conf/shared'
 import type { AppSettings, ProxyGroup } from '@uni-conf/types'
 import i18n from '@/i18n'
+import { Toaster } from '@/components/ui/Toast/Toaster'
 import { Groups } from './Groups'
 
 const mocks = vi.hoisted(() => ({
@@ -32,19 +33,33 @@ const groups: ProxyGroup[] = [
 ]
 
 const settings: AppSettings = {
-      language: 'en', theme: 'system', unmatchedTrafficPolicy: 'proxy', routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
-  exportNodeNamingMode: 'smart', showCompatibilityWarnings: true, enableAutoRefresh: true,
+  language: 'en',
+  theme: 'system',
+  unmatchedTrafficPolicy: 'proxy',
+  routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
+  exportNodeNamingMode: 'smart',
+  enableAutoRefresh: true,
   dnsRealIpDomains: [],
-  ruleSetConversionPolicy: 'compatible',
-  autoRefreshInterval: 240, autoNodeGroupsEnabled: true, autoNodeGroupTypes: ['url-test'],
-  autoNodeGroupIncludeFlag: true, routingOutletPreferences: {},
+  autoRefreshInterval: 240,
+  autoNodeGroupsEnabled: true,
+  autoNodeGroupTypes: ['url-test'],
+  autoNodeGroupIncludeFlag: true,
+  routingOutletPreferences: {},
 }
 
 vi.mock('@/store/groups.store', () => ({
   useGroupsStore: () => ({ groups, loading: false, error: null, ...mocks }),
 }))
 vi.mock('@/store/settings.store', () => ({
-  useSettingsStore: (selector: (state: { applySettings: typeof mocks.applySettings }) => unknown) => selector({ applySettings: mocks.applySettings }),
+  useSettingsStore: (selector?: (state: { applySettings: typeof mocks.applySettings }) => unknown) => {
+    const state = {
+      autoNodeGroupsEnabled: true,
+      autoNodeGroupTypes: ['url-test'],
+      autoNodeGroupIncludeFlag: true,
+      applySettings: mocks.applySettings,
+    }
+    return selector ? selector(state) : state
+  },
 }))
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -59,21 +74,22 @@ vi.mock('@/lib/api', async () => {
       },
       remoteRuleSets: {
         ...actual.api.remoteRuleSets,
-        list: vi.fn(async () => [{
-          id: 'proxy-list',
-          name: 'Proxy List',
-          url: 'https://example.com/proxy.list',
-          format: 'text' as const,
-          behavior: 'domain' as const,
-          sourceOverrides: {},
-          targetGroupId: RULE_TARGET_FOUNDATION_GROUP_IDS[0]!,
-          updateInterval: 24,
-          enabled: true,
-          sortOrder: 1,
-          compatibility: [],
-          createdAt: '',
-          updatedAt: '',
-        }]),
+        list: vi.fn(async () => [
+          {
+            id: 'rs-ai-1',
+            name: 'AI',
+            url: 'https://example.com/ai.list',
+            format: 'text',
+            behavior: 'domain',
+            sourceOverrides: {},
+            targetGroupId: 'builtin-ai',
+            updateInterval: 24,
+            enabled: true,
+            sortOrder: 10,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ]),
       },
     },
   }
@@ -86,28 +102,32 @@ describe('Groups information hierarchy', () => {
     void i18n.changeLanguage('en')
   })
 
-  it('keeps foundation details collapsed and exposes the default outlet directly', async () => {
+  it('exposes business routing groups and default outlet selection cleanly', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter><Groups /></MemoryRouter>)
 
-    const foundation = await screen.findByText('Foundation Targets and Node Outlets')
-    expect(foundation.closest('details')).not.toHaveAttribute('open')
-    const businessCards = screen.getByRole('list')
+    const businessCards = await screen.findByRole('list')
     expect(within(businessCards).getAllByRole('listitem')).toHaveLength(3)
-    expect(screen.queryByText('Automatically includes foundation outlets, global node outlets, and available node groups.')).not.toBeInTheDocument()
-    const outlet = screen.getByRole('combobox', { name: 'Default outlet' })
-    expect(outlet).toBeVisible()
-    await user.selectOptions(outlet, 'global:node-select')
+    expect(document.querySelector('details')).not.toBeInTheDocument()
+    const outletSelect = screen.getByRole('combobox', { name: 'Default outlet' })
+    await waitFor(() => expect(outletSelect).toBeEnabled())
+    await user.selectOptions(outletSelect, 'global:node-select')
     await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledWith({
       routingOutletPreferences: { 'builtin-ai': 'global:node-select' },
     }))
     expect(document.querySelector('[aria-pressed="true"]')).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: '1 rule sets' })).toHaveAttribute('href', '/rules?tab=sets&group=builtin-ai')
   })
 
-  it('shows rule sets targeting the base PROXY policy in the effective summary', async () => {
+  it('hides health-check fields when creating a select group and shows them for url-test', async () => {
+    const user = userEvent.setup()
     render(<MemoryRouter><Groups /></MemoryRouter>)
 
-    expect((await screen.findByText('1 rule sets')).closest('summary')).toHaveTextContent('PROXY')
+    await user.click(await screen.findByRole('button', { name: 'Add Custom Policy Group' }))
+    expect(screen.queryByRole('textbox', { name: 'Test URL' })).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'url-test')
+    expect(screen.getByRole('textbox', { name: 'Test URL' })).toBeInTheDocument()
   })
 
   it('keeps the edit dialog open and shows the write error when saving fails', async () => {
@@ -128,7 +148,7 @@ describe('Groups information hierarchy', () => {
   it('preserves the visible order and reports a reorder failure', async () => {
     const user = userEvent.setup()
     mocks.reorderGroups.mockRejectedValueOnce(new Error('stale group order'))
-    render(<MemoryRouter><Groups /></MemoryRouter>)
+    render(<MemoryRouter><Groups /><Toaster /></MemoryRouter>)
 
     await user.click((await screen.findAllByTitle('Move down'))[0]!)
 

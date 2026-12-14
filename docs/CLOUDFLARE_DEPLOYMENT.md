@@ -76,8 +76,8 @@ pnpm install --frozen-lockfile
 登录 Cloudflare：
 
 ```bash
-pnpm exec wrangler login
-pnpm exec wrangler whoami
+pnpm exec cf auth login
+pnpm exec cf auth whoami
 ```
 
 ### 2. 构建并部署
@@ -89,21 +89,19 @@ pnpm build
 pnpm run deploy
 ```
 
-`pnpm run deploy` 会先应用 D1 migration，再部署 Worker 和管理页面。Wrangler 会根据 `wrangler.jsonc` 自动创建或复用 D1 和 KV，不需要填写资源 ID。
-
-命令行首次自动创建资源时，Wrangler 可能会把生成的 ID 写回本地 `wrangler.jsonc`。这些账号专属改动只用于本机，不要提交到公共仓库。
+`pnpm run deploy` 会先应用 D1 migration（按名称查找或创建 `uni-conf-db` 并执行迁移），再通过 `cf deploy --mode production` 部署 Worker 和管理页面。Cloudflare 会根据 `apps/web/cloudflare.config.ts` 自动创建或复用 D1 和 KV；如需显式指定已有资源 ID，可通过 `CLOUDFLARE_D1_DATABASE_ID` 和 `CLOUDFLARE_KV_NAMESPACE_ID` 环境变量传入，不要把账号专属 ID 提交到公共仓库。
 
 ### 3. 设置访问密钥
 
 首次部署完成后执行：
 
 ```bash
-pnpm exec wrangler secret put API_KEY --env production
+read -s UNICONF_API_KEY
+pnpm exec cf workers secrets update API_KEY --worker uni-conf --type secret_text --text "$UNICONF_API_KEY"
+unset UNICONF_API_KEY
 ```
 
-根据提示输入管理页面的访问密钥。
-
-不要把访问密钥写入 `wrangler.jsonc` 或提交到 Git。
+不要把访问密钥写入 `apps/web/cloudflare.config.ts` 或提交到 Git。
 
 ### 4. 验证部署
 
@@ -138,6 +136,6 @@ unset UNICONF_API_KEY
 
 - [部署后的运维](./OPERATIONS.md)
 - [Cloudflare Deploy Buttons](https://developers.cloudflare.com/workers/platform/deploy-buttons/)
-- [Wrangler 配置](https://developers.cloudflare.com/workers/wrangler/configuration/)
+- [Cloudflare CLI (`cf`) 配置](https://developers.cloudflare.com/cf/projects/cloudflare-config/)
 - [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 - [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)

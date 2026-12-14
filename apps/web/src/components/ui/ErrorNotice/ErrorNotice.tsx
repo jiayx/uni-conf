@@ -14,7 +14,7 @@ interface ErrorNoticeProps {
 
 export function ErrorNotice({ error, className = '', title }: ErrorNoticeProps) {
   const { t } = useTranslation()
-  const { isCopied, copyFailed, copy } = useCopyWithFeedback()
+  const { isCopied, copy } = useCopyWithFeedback()
   const message = typeof error === 'string'
     ? error
     : error instanceof Error
@@ -62,7 +62,6 @@ export function ErrorNotice({ error, className = '', title }: ErrorNoticeProps) 
             type="button"
             onClick={() => void copy(diagnostic)}
           />
-          {copyFailed && <span className={styles.copyFailed}>{t('common.clipboard_copy_failed')}</span>}
         </div>
       )}
     </div>

@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
 import { Card } from '@/components/ui/Card/Card'
 import { Button } from '@/components/ui/Button/Button'
 import { Input } from '@/components/ui/Input/Input'
-import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { EnabledSwitch } from '@/components/ui/EnabledSwitch/EnabledSwitch'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { ListSkeleton } from '@/components/ui/Skeleton/Skeleton'
+import { formFieldStyles } from '@/components/ui/FormFields/FormFields'
 import { SvgIcon, type IconName } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
-import { buildAutoNodeGroupTypeSettingsPatch } from '@/core/collections/auto-node-settings'
+import { useUnsavedChangesGuard } from '@/core/forms/use-unsaved-changes'
 import { api } from '@/lib/api'
-import { clearStoredApiKey } from '@/lib/auth'
-import { useSettingsStore } from '@/store/settings.store'
+import { clearStoredApiKey, getStoredApiKey } from '@/lib/auth'
+import { resetAllStores, useSettingsStore } from '@/store'
+import { toast } from '@/store/toast.store'
 import {
   DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES,
   MAX_BACKUP_FILE_BYTES,
@@ -20,10 +24,8 @@ import {
 import type {
   AppSettings,
   AppSettingsPatch,
-  AutoNodeGroupType,
   ExportNodeNamingMode,
   Language,
-  RuleSetConversionPolicy,
   ThemePreference,
 } from '@uni-conf/types'
 import pageStyles from '@/styles/page.module.css'
@@ -35,11 +37,6 @@ const EXPORT_NODE_NAMING_PRESETS: Array<{ id: ExportNodeNamingMode; nameKey: str
   { id: 'region_sequence', nameKey: 'settings.naming_region_sequence', descriptionKey: 'settings.naming_region_sequence_desc' },
   { id: 'source_region_sequence', nameKey: 'settings.naming_source_region_sequence', descriptionKey: 'settings.naming_source_region_sequence_desc' },
 ]
-const AUTO_NODE_GROUP_TYPE_PRESETS: Array<{ id: AutoNodeGroupType; nameKey: string; descriptionKey: string }> = [
-  { id: 'url-test', nameKey: 'settings.auto_node_type_url_test', descriptionKey: 'settings.auto_node_type_url_test_desc' },
-  { id: 'select', nameKey: 'settings.auto_node_type_select', descriptionKey: 'settings.auto_node_type_select_desc' },
-  { id: 'fallback', nameKey: 'settings.auto_node_type_fallback', descriptionKey: 'settings.auto_node_type_fallback_desc' },
-]
 const THEME_OPTIONS: Array<{ id: ThemePreference; icon: IconName; labelKey: string }> = [
   { id: 'system', icon: 'monitor', labelKey: 'settings.theme_system' },
   { id: 'light', icon: 'sun', labelKey: 'settings.theme_light' },
@@ -49,7 +46,6 @@ const THEME_OPTIONS: Array<{ id: ThemePreference; icon: IconName; labelKey: stri
 interface OptionItem<T extends string> {
   id: T
   label: ReactNode
-  title?: string
 }
 
 function OptionButtonGroup<T extends string>({
@@ -74,7 +70,6 @@ function OptionButtonGroup<T extends string>({
             className={`${styles.optionBtn} ${active ? styles.active : ''}`}
             aria-pressed={active}
             disabled={disabled}
-            title={opt.title}
             onClick={() => onSelect(opt.id)}
           >
             {opt.label}
@@ -91,93 +86,162 @@ export function Settings() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const settingsReadyRef = useRef(false)
   const settingsMutationRef = useRef(false)
-  const pendingSettingsMutationRef = useRef<{ patch: AppSettingsPatch; onFailure?: () => void } | null>(null)
+  const pendingSettingsMutationRef = useRef<{ patch: AppSettingsPatch; onSuccess?: (updated: AppSettings) => void; onFailure?: () => void } | null>(null)
   const dataActionRef = useRef<'export' | 'import' | 'clear' | null>(null)
   const [settingsLoading, setSettingsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<unknown>(null)
   const [saving, setSaving] = useState(false)
   const [dataAction, setDataAction] = useState<'export' | 'import' | 'clear' | null>(null)
-  const [successMessage, setSuccessMessage] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<unknown | null>(null)
-  const [autoRefreshIntervalDraft, setAutoRefreshIntervalDraft] = useState(DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES)
+  const [autoRefreshIntervalDraft, setAutoRefreshIntervalDraft] = useState(String(DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES))
+  const [autoRefreshIntervalError, setAutoRefreshIntervalError] = useState<string | null>(null)
   const [dnsRealIpDomainsDraft, setDnsRealIpDomainsDraft] = useState('')
   const [dnsRealIpDomainsError, setDnsRealIpDomainsError] = useState<string | null>(null)
+  const hasStoredAccessKey = Boolean(getStoredApiKey())
+
   const {
     language,
     theme,
     exportNodeNamingMode,
     dnsRealIpDomains,
-    showCompatibilityWarnings,
-    ruleSetConversionPolicy,
     enableAutoRefresh,
     autoRefreshInterval,
-    autoNodeGroupsEnabled,
-    autoNodeGroupTypes,
-    autoNodeGroupIncludeFlag,
     applySettings,
   } = useSettingsStore()
 
-  const hydrateDrafts = useCallback((settings: AppSettings) => {
+  const canonicalDnsDraft = dnsRealIpDomains.join(', ')
+  const dnsDirty = !settingsLoading && dnsRealIpDomainsDraft.trim() !== canonicalDnsDraft.trim()
+  const intervalDirty = !settingsLoading && autoRefreshIntervalDraft.trim() !== String(autoRefreshInterval)
+  useUnsavedChangesGuard(dnsDirty || intervalDirty)
+
+  const hydrateAll = useCallback((settings: AppSettings) => {
     applySettings(settings)
-    setAutoRefreshIntervalDraft(settings.autoRefreshInterval)
+    setAutoRefreshIntervalDraft(String(settings.autoRefreshInterval))
+    setAutoRefreshIntervalError(null)
     setDnsRealIpDomainsDraft(settings.dnsRealIpDomains.join(', '))
+    setDnsRealIpDomainsError(null)
   }, [applySettings])
 
-  const persistSettings = async (patch: AppSettingsPatch, onFailure?: () => void) => {
+  const persistSettings = async (
+    patch: AppSettingsPatch,
+    callbacks?: { onSuccess?: (updated: AppSettings) => void; onFailure?: () => void },
+  ) => {
     if (!settingsReadyRef.current || dataActionRef.current != null) return
     if (settingsMutationRef.current) {
       const pending = pendingSettingsMutationRef.current
       pendingSettingsMutationRef.current = {
         patch: { ...pending?.patch, ...patch },
-        onFailure: onFailure ?? pending?.onFailure,
+        onSuccess: updated => {
+          pending?.onSuccess?.(updated)
+          callbacks?.onSuccess?.(updated)
+        },
+        onFailure: () => {
+          pending?.onFailure?.()
+          callbacks?.onFailure?.()
+        },
       }
       return
     }
     settingsMutationRef.current = true
     setSaving(true)
-    setActionError(null)
-    setSuccessMessage(null)
     try {
       const updated = await api.settings.update(patch)
-      hydrateDrafts(updated)
+      applySettings(updated)
+      callbacks?.onSuccess?.(updated)
       if (patch.language) await i18n.changeLanguage(updated.language)
     } catch (error) {
-      onFailure?.()
-      setActionError(error)
+      callbacks?.onFailure?.()
+      toast.error(error)
     } finally {
       settingsMutationRef.current = false
       setSaving(false)
       const pending = pendingSettingsMutationRef.current
       pendingSettingsMutationRef.current = null
       if (pending) {
-        queueMicrotask(() => { void persistSettings(pending.patch, pending.onFailure) })
+        queueMicrotask(() => {
+          void persistSettings(pending.patch, { onSuccess: pending.onSuccess, onFailure: pending.onFailure })
+        })
       }
     }
   }
 
+  const loadSettings = useCallback(async () => {
+    setSettingsLoading(true)
+    setLoadError(null)
+    try {
+      const settings = await api.settings.get()
+      hydrateAll(settings)
+      await i18n.changeLanguage(settings.language)
+      settingsReadyRef.current = true
+    } catch (error) {
+      setLoadError(error)
+    } finally {
+      setSettingsLoading(false)
+    }
+  }, [hydrateAll, i18n])
+
   useEffect(() => {
     queueMicrotask(() => {
-      void api.settings.get()
-        .then(settings => {
-          hydrateDrafts(settings)
-          void i18n.changeLanguage(settings.language)
-        })
-        .catch(error => setActionError(error))
-        .finally(() => {
-          settingsReadyRef.current = true
-          setSettingsLoading(false)
-        })
+      void loadSettings()
     })
-  }, [hydrateDrafts, i18n])
+  }, [loadSettings])
 
   const synchronizeSettings = useCallback(async () => {
     try {
       const updated = await api.settings.get()
-      hydrateDrafts(updated)
+      hydrateAll(updated)
       await i18n.changeLanguage(updated.language)
     } catch (error) {
-      setActionError(error)
+      toast.error(error)
     }
-  }, [hydrateDrafts, i18n])
+  }, [hydrateAll, i18n])
+
+  const handleSaveDnsDomains = (event: FormEvent) => {
+    event.preventDefault()
+    const domains = normalizeDnsRealIpDomainList(
+      dnsRealIpDomainsDraft.split(',').map(d => d.trim()).filter(Boolean),
+    )
+    if (!domains) {
+      setDnsRealIpDomainsError(t('settings.dns_real_ip_domains_invalid'))
+      return
+    }
+    setDnsRealIpDomainsError(null)
+    const canonical = domains.join(', ')
+    setDnsRealIpDomainsDraft(canonical)
+    if (canonical === canonicalDnsDraft) return
+    void persistSettings(
+      { dnsRealIpDomains: domains },
+      {
+        onSuccess: updated => {
+          setDnsRealIpDomainsDraft(updated.dnsRealIpDomains.join(', '))
+          toast.success(t('settings.saved'))
+        },
+        onFailure: () => setDnsRealIpDomainsDraft(canonicalDnsDraft),
+      },
+    )
+  }
+
+  const handleSaveRefreshInterval = (event: FormEvent) => {
+    event.preventDefault()
+    const parsed = Number(autoRefreshIntervalDraft.trim())
+    if (!Number.isFinite(parsed) || autoRefreshIntervalDraft.trim() === '') {
+      setAutoRefreshIntervalError(t('settings.auto_refresh_interval_invalid'))
+      return
+    }
+    const clamped = Math.max(5, Math.floor(parsed))
+    setAutoRefreshIntervalError(null)
+    setAutoRefreshIntervalDraft(String(clamped))
+    if (clamped === autoRefreshInterval) return
+    void persistSettings(
+      { autoRefreshInterval: clamped },
+      {
+        onSuccess: updated => {
+          setAutoRefreshIntervalDraft(String(updated.autoRefreshInterval))
+          toast.success(t('settings.saved'))
+        },
+        onFailure: () => setAutoRefreshIntervalDraft(String(autoRefreshInterval)),
+      },
+    )
+  }
 
   const runDataAction = async (
     action: 'export' | 'import' | 'clear',
@@ -191,12 +255,10 @@ export function Settings() {
       return
     }
     setDataAction(action)
-    setActionError(null)
-    setSuccessMessage(null)
     try {
       await task()
     } catch (error) {
-      setActionError(error)
+      toast.error(error)
     } finally {
       dataActionRef.current = null
       setDataAction(null)
@@ -214,7 +276,7 @@ export function Settings() {
       link.download = `uni-conf-backup-${new Date().toISOString().slice(0, 10)}.json${blob.type === 'application/gzip' ? '.gz' : ''}`
       link.click()
       URL.revokeObjectURL(url)
-      setSuccessMessage(t('settings.export_success'))
+      toast.success(t('settings.export_success'))
     },
     { beforeStart: () => confirmAction({ description: t('settings.export_sensitive_confirm') }) },
   )
@@ -227,7 +289,7 @@ export function Settings() {
         const compressed = file.name.toLowerCase().endsWith('.gz') || file.type === 'application/gzip'
         const limit = compressed ? MAX_BACKUP_FILE_BYTES : MAX_BACKUP_JSON_BYTES
         if (file.size > limit) {
-          setActionError(t('settings.import_too_large', { size: limit / 1024 / 1024 }))
+          toast.error(t('settings.import_too_large', { size: limit / 1024 / 1024 }))
           return
         }
         let data: unknown
@@ -236,7 +298,7 @@ export function Settings() {
         } else if (file.size > MAX_BACKUP_FILE_BYTES) {
           const gzip = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob()
           if (gzip.size > MAX_BACKUP_FILE_BYTES) {
-            setActionError(t('settings.import_too_large', { size: MAX_BACKUP_FILE_BYTES / 1024 / 1024 }))
+            toast.error(t('settings.import_too_large', { size: MAX_BACKUP_FILE_BYTES / 1024 / 1024 }))
             return
           }
           data = gzip.slice(0, gzip.size, 'application/gzip')
@@ -249,7 +311,8 @@ export function Settings() {
           danger: true,
         }))) return
         await api.settings.importData(data)
-        setSuccessMessage(t('settings.import_success'))
+        resetAllStores()
+        toast.success(t('settings.import_success'))
         await synchronizeSettings()
       },
       { cleanup: () => { if (fileInputRef.current) fileInputRef.current.value = '' } },
@@ -260,7 +323,8 @@ export function Settings() {
     'clear',
     async () => {
       await api.settings.clearData()
-      setSuccessMessage(t('settings.clear_success'))
+      resetAllStores()
+      toast.success(t('settings.clear_success'))
       await synchronizeSettings()
     },
     {
@@ -280,226 +344,189 @@ export function Settings() {
 
   const settingsControlsLocked = settingsLoading || dataAction != null
   const actionLocked = settingsLoading || saving || dataAction != null
+  const activeNamingPreset = EXPORT_NODE_NAMING_PRESETS.find(preset => preset.id === exportNodeNamingMode)
+    ?? EXPORT_NODE_NAMING_PRESETS[0]!
 
   return (
     <div className={`${pageStyles.page} ${styles.page}`}>
       <PageHeader title={t('settings.title')} />
-      {actionError != null && <ErrorNotice error={actionError} />}
-      {settingsLoading && <div className={styles.status} role="status">{t('common.loading')}</div>}
-      {saving && <div className={styles.status} role="status">{t('settings.saving')}</div>}
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.language')}</h2>
-        <OptionButtonGroup<Language>
-          options={[{ id: 'zh', label: '中文' }, { id: 'en', label: 'English' }]}
-          isActive={id => language === id}
-          disabled={settingsControlsLocked}
-          onSelect={lang => void persistSettings({ language: lang })}
-        />
-      </Card>
+      {settingsLoading ? (
+        <ListSkeleton count={4} />
+      ) : loadError != null ? (
+        <LoadErrorState error={loadError} onRetry={() => void loadSettings()} />
+      ) : (
+        <>
+          <Card className={styles.section}>
+            <h2 className={styles.sectionTitle}>{t('settings.language')}</h2>
+            <OptionButtonGroup<Language>
+              options={[{ id: 'zh', label: '中文' }, { id: 'en', label: 'English' }]}
+              isActive={id => language === id}
+              disabled={settingsControlsLocked}
+              onSelect={lang => void persistSettings({ language: lang })}
+            />
+          </Card>
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.theme')}</h2>
-        <OptionButtonGroup<ThemePreference>
-          options={THEME_OPTIONS.map(opt => ({
-            id: opt.id,
-            label: (
-              <>
-                <span className={styles.themeIcon}><SvgIcon name={opt.icon} /></span>
-                {t(opt.labelKey)}
-              </>
-            ),
-          }))}
-          isActive={id => theme === id}
-          disabled={settingsControlsLocked}
-          onSelect={nextTheme => void persistSettings({ theme: nextTheme })}
-        />
-      </Card>
+          <Card className={styles.section}>
+            <h2 className={styles.sectionTitle}>{t('settings.theme')}</h2>
+            <OptionButtonGroup<ThemePreference>
+              options={THEME_OPTIONS.map(opt => ({
+                id: opt.id,
+                label: (
+                  <>
+                    <span className={styles.themeIcon}><SvgIcon name={opt.icon} /></span>
+                    {t(opt.labelKey)}
+                  </>
+                ),
+              }))}
+              isActive={id => theme === id}
+              disabled={settingsControlsLocked}
+              onSelect={nextTheme => void persistSettings({ theme: nextTheme })}
+            />
+          </Card>
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.export_node_naming')}</h2>
-        <OptionButtonGroup<ExportNodeNamingMode>
-          options={EXPORT_NODE_NAMING_PRESETS.map(p => ({ id: p.id, label: t(p.nameKey), title: t(p.descriptionKey) }))}
-          isActive={id => exportNodeNamingMode === id}
-          disabled={settingsControlsLocked}
-          onSelect={mode => void persistSettings({ exportNodeNamingMode: mode })}
-        />
-      </Card>
+          <Card className={styles.section}>
+            <h2 className={styles.sectionTitle}>{t('settings.export_node_naming')}</h2>
+            <OptionButtonGroup<ExportNodeNamingMode>
+              options={EXPORT_NODE_NAMING_PRESETS.map(p => ({ id: p.id, label: t(p.nameKey) }))}
+              isActive={id => exportNodeNamingMode === id}
+              disabled={settingsControlsLocked}
+              onSelect={mode => void persistSettings({ exportNodeNamingMode: mode })}
+            />
+            <div className={styles.hint}>{t(activeNamingPreset.descriptionKey)}</div>
+          </Card>
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.dns')}</h2>
-        <div className={styles.hint}>{t('settings.dns_hint')}</div>
-        <Input
-          label={t('settings.dns_real_ip_domains')}
-          value={dnsRealIpDomainsDraft}
-          placeholder="*.example.local, api.example.com"
-          error={dnsRealIpDomainsError ?? undefined}
-          helperText={t('settings.dns_real_ip_domains_hint')}
-          onChange={event => {
-            setDnsRealIpDomainsDraft(event.target.value)
-            setDnsRealIpDomainsError(null)
-          }}
-          onBlur={() => {
-            const domains = normalizeDnsRealIpDomainList(
-              dnsRealIpDomainsDraft.split(',').map(d => d.trim()).filter(Boolean),
-            )
-            if (!domains) {
-              setDnsRealIpDomainsError(t('settings.dns_real_ip_domains_invalid'))
-              return
-            }
-            const canonicalDraft = domains.join(', ')
-            setDnsRealIpDomainsDraft(canonicalDraft)
-            if (canonicalDraft === dnsRealIpDomains.join(', ')) return
-            void persistSettings(
-              { dnsRealIpDomains: domains },
-              () => {
-                setDnsRealIpDomainsDraft(dnsRealIpDomains.join(', '))
-                setDnsRealIpDomainsError(null)
-              },
-            )
-          }}
-          disabled={settingsControlsLocked}
-        />
-      </Card>
+          <Card id="dns" className={styles.section}>
+            <h2 className={styles.sectionTitle}>{t('settings.dns')}</h2>
+            <form className={styles.inlineFormGroup} onSubmit={handleSaveDnsDomains}>
+              <label htmlFor="settings-dns-real-ip" className={formFieldStyles.label}>
+                {t('settings.dns_real_ip_domains')}
+              </label>
+              <div className={styles.inlineFormRow}>
+                <div className={styles.inlineFormField}>
+                  <Input
+                    id="settings-dns-real-ip"
+                    value={dnsRealIpDomainsDraft}
+                    placeholder="*.example.local, api.example.com"
+                    aria-invalid={Boolean(dnsRealIpDomainsError)}
+                    onChange={event => {
+                      setDnsRealIpDomainsDraft(event.target.value)
+                      setDnsRealIpDomainsError(null)
+                    }}
+                    disabled={settingsControlsLocked}
+                  />
+                </div>
+                <Button type="submit" variant="secondary" disabled={settingsControlsLocked || !dnsDirty} loading={saving && dnsDirty}>
+                  {t('common.save')}
+                </Button>
+              </div>
+              {dnsRealIpDomainsError ? (
+                <span className={styles.fieldError} role="alert">{dnsRealIpDomainsError}</span>
+              ) : (
+                <span className={styles.hint}>{t('settings.dns_real_ip_domains_hint')}</span>
+              )}
+            </form>
+          </Card>
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.auto_node_groups')}</h2>
-        <label className={styles.toggleRow}>
-          <input
-            type="checkbox"
-            checked={autoNodeGroupsEnabled}
-            onChange={e => void persistSettings({ autoNodeGroupsEnabled: e.target.checked })}
-            disabled={settingsControlsLocked}
-          />
-          <span>{t('settings.auto_node_groups_enabled')}</span>
-        </label>
-        <OptionButtonGroup<AutoNodeGroupType>
-          options={AUTO_NODE_GROUP_TYPE_PRESETS.map(p => ({ id: p.id, label: t(p.nameKey), title: t(p.descriptionKey) }))}
-          isActive={id => autoNodeGroupTypes.includes(id)}
-          disabled={settingsControlsLocked || !autoNodeGroupsEnabled}
-          onSelect={type => void persistSettings(buildAutoNodeGroupTypeSettingsPatch(autoNodeGroupTypes, type))}
-        />
-        <label className={styles.toggleRow}>
-          <input
-            type="checkbox"
-            checked={autoNodeGroupIncludeFlag}
-            onChange={e => void persistSettings({ autoNodeGroupIncludeFlag: e.target.checked })}
-            disabled={settingsControlsLocked || !autoNodeGroupsEnabled}
-          />
-          <span>{t('settings.auto_node_include_flag')}</span>
-        </label>
-        <div className={styles.hint}>{t('settings.auto_node_groups_hint')}</div>
-      </Card>
+          <Card className={styles.section}>
+            <h2 className={styles.sectionTitle}>{t('settings.features')}</h2>
+            <div className={styles.toggleRow}>
+              <EnabledSwitch
+                checked={enableAutoRefresh}
+                aria-label={t('settings.auto_refresh')}
+                disabled={settingsControlsLocked}
+                onClick={() => void persistSettings({ enableAutoRefresh: !enableAutoRefresh })}
+              />
+              <span>{t('settings.auto_refresh')}</span>
+            </div>
+            <form className={styles.inlineFormGroup} onSubmit={handleSaveRefreshInterval} noValidate>
+              <label htmlFor="settings-auto-refresh-interval" className={formFieldStyles.label}>
+                {t('settings.auto_refresh_interval')}
+              </label>
+              <div className={styles.inlineFormRow}>
+                <div className={styles.inlineFormField}>
+                  <Input
+                    id="settings-auto-refresh-interval"
+                    type="number"
+                    min="5"
+                    value={autoRefreshIntervalDraft}
+                    aria-invalid={Boolean(autoRefreshIntervalError)}
+                    onChange={e => {
+                      setAutoRefreshIntervalDraft(e.target.value)
+                      setAutoRefreshIntervalError(null)
+                    }}
+                    disabled={settingsControlsLocked || !enableAutoRefresh}
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  disabled={settingsControlsLocked || !enableAutoRefresh || !intervalDirty}
+                  loading={saving && intervalDirty}
+                >
+                  {t('common.save')}
+                </Button>
+              </div>
+              {autoRefreshIntervalError && (
+                <span className={styles.fieldError} role="alert">{autoRefreshIntervalError}</span>
+              )}
+            </form>
+          </Card>
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.features')}</h2>
-        <div id="rule-set-conversion" className={styles.settingBlock}>
-          <div className={styles.settingLabel}>{t('settings.rule_set_conversion_policy')}</div>
-          <OptionButtonGroup<RuleSetConversionPolicy>
-            options={(['compatible', 'strict'] as const).map(p => ({ id: p, label: t(`settings.rule_set_conversion_${p}`) }))}
-            isActive={id => ruleSetConversionPolicy === id}
-            disabled={settingsControlsLocked}
-            onSelect={policy => void persistSettings({ ruleSetConversionPolicy: policy })}
-          />
-          <div className={styles.hint}>{t(`settings.rule_set_conversion_${ruleSetConversionPolicy}_hint`)}</div>
-        </div>
-        <label className={styles.toggleRow}>
-          <input
-            type="checkbox"
-            checked={showCompatibilityWarnings}
-            onChange={e => void persistSettings({ showCompatibilityWarnings: e.target.checked })}
-            disabled={settingsControlsLocked}
-          />
-          <span>{t('settings.show_compat_warnings')}</span>
-        </label>
-        <div className={styles.hint}>{t('settings.show_compat_warnings_hint')}</div>
-        <label className={styles.toggleRow}>
-          <input
-            type="checkbox"
-            checked={enableAutoRefresh}
-            onChange={e => void persistSettings({ enableAutoRefresh: e.target.checked })}
-            disabled={settingsControlsLocked}
-          />
-          <span>{t('settings.auto_refresh')}</span>
-        </label>
-        <div className={styles.hint}>{t('settings.auto_refresh_hint')}</div>
-        <Input
-          label={t('settings.auto_refresh_interval')}
-          type="number"
-          min="5"
-          value={autoRefreshIntervalDraft}
-          onChange={e => setAutoRefreshIntervalDraft(Math.max(5, Number(e.target.value) || DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES))}
-          onBlur={e => {
-            const value = Math.max(5, Number(e.target.value) || DEFAULT_AUTO_REFRESH_INTERVAL_MINUTES)
-            void persistSettings({ autoRefreshInterval: value }, () => setAutoRefreshIntervalDraft(autoRefreshInterval))
-          }}
-          disabled={settingsControlsLocked || !enableAutoRefresh}
-        />
-      </Card>
+          <Card className={styles.section}>
+            <h2 className={styles.sectionTitle}>{t('settings.data')}</h2>
+            <div className={styles.hint}>{t('settings.data_sensitive_hint')}</div>
+            <div className={styles.actionGroup}>
+              <Button
+                variant="secondary"
+                loading={dataAction === 'export'}
+                disabled={settingsLoading || saving || (dataAction != null && dataAction !== 'export')}
+                onClick={() => void handleExport()}
+              >
+                {t('settings.export_data')}
+              </Button>
+              <Button
+                variant="secondary"
+                loading={dataAction === 'import'}
+                disabled={actionLocked}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {t('settings.import_data')}
+              </Button>
+              <Button
+                variant="danger"
+                loading={dataAction === 'clear'}
+                disabled={settingsLoading || saving || (dataAction != null && dataAction !== 'clear')}
+                onClick={() => void handleClear()}
+              >
+                {t('settings.clear_data')}
+              </Button>
+            </div>
+            <input
+              ref={fileInputRef}
+              className={styles.fileInput}
+              type="file"
+              accept="application/json,application/gzip,.json,.gz"
+              disabled={actionLocked}
+              onChange={e => handleImport(e.target.files?.[0])}
+            />
+          </Card>
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.data')}</h2>
-        <div className={styles.hint}>{t('settings.data_sensitive_hint')}</div>
-        <div className={styles.actionGroup}>
-          <Button
-            variant="secondary"
-            loading={dataAction === 'export'}
-            disabled={settingsLoading || saving || (dataAction != null && dataAction !== 'export')}
-            onClick={() => void handleExport()}
-          >
-            {t('settings.export_data')}
-          </Button>
-          <Button
-            variant="secondary"
-            loading={dataAction === 'import'}
-            disabled={actionLocked}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {t('settings.import_data')}
-          </Button>
-          <Button
-            variant="danger"
-            loading={dataAction === 'clear'}
-            disabled={settingsLoading || saving || (dataAction != null && dataAction !== 'clear')}
-            onClick={() => void handleClear()}
-          >
-            {t('settings.clear_data')}
-          </Button>
-        </div>
-        <input
-          ref={fileInputRef}
-          className={styles.fileInput}
-          type="file"
-          accept="application/json,application/gzip,.json,.gz"
-          disabled={actionLocked}
-          onChange={e => handleImport(e.target.files?.[0])}
-        />
-        {successMessage && <div className={styles.success} role="status">{successMessage}</div>}
-      </Card>
+          {hasStoredAccessKey && (
+            <Card className={styles.section}>
+              <h2 className={styles.sectionTitle}>{t('settings.access')}</h2>
+              <div className={styles.hint}>{t('settings.access_key_hint')}</div>
+              <div className={styles.actionGroup}>
+                <Button variant="secondary" disabled={actionLocked} onClick={() => void handleForgetAccessKey()}>
+                  {t('settings.access_key_clear')}
+                </Button>
+              </div>
+            </Card>
+          )}
 
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.access')}</h2>
-        <div className={styles.hint}>{t('settings.access_key_hint')}</div>
-        <div className={styles.actionGroup}>
-          <Button variant="secondary" disabled={actionLocked} onClick={() => void handleForgetAccessKey()}>
-            {t('settings.access_key_clear')}
-          </Button>
-        </div>
-      </Card>
-
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>{t('settings.about')}</h2>
-        <div className={styles.aboutGrid}>
-          <div className={styles.aboutItem}>
-            <span className={styles.aboutLabel}>{t('settings.version')}</span>
-            <span className={styles.aboutValue}>0.1.0</span>
-          </div>
-          <div className={styles.aboutItem}>
-            <span className={styles.aboutLabel}>Slogan</span>
-            <span className={styles.aboutValue}>Manage once, export everywhere.</span>
-          </div>
-        </div>
-      </Card>
+          <p className={styles.aboutFooter}>{t('app.name')} · v0.1.0</p>
+        </>
+      )}
     </div>
   )
 }

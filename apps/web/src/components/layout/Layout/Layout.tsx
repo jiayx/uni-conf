@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Sidebar } from '../Sidebar/Sidebar'
 import { ConfirmDialogProvider } from '@/components/ui/ConfirmDialog/ConfirmDialog'
-import { SetupGuideDialog } from '@/components/onboarding/SetupGuideDialog/SetupGuideDialog'
+import { Toaster } from '@/components/ui/Toast/Toaster'
 import { UnsavedChangesProvider } from '@/core/forms/UnsavedChangesProvider'
 import { SvgIcon } from '@/components/ui/Icons/Icons'
 import styles from './Layout.module.css'
@@ -113,7 +113,7 @@ export function Layout() {
             </div>
           </main>
         </div>
-        <SetupGuideDialog />
+        <Toaster />
       </UnsavedChangesProvider>
     </ConfirmDialogProvider>
   )

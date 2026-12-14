@@ -11,7 +11,7 @@ const createdAt = '2026-01-01T00:00:00.000Z';
 
 describe('export validation', () => {
   it('warns about empty node exports', () => {
-    const warnings = resolveExportWarnings(makeExportData({ nodes: [], rules: [] }), 'mihomo', { showCompatibilityWarnings: true });
+    const warnings = resolveExportWarnings(makeExportData({ nodes: [], rules: [] }), 'mihomo');
 
     expect(warnings).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -81,26 +81,8 @@ describe('export validation', () => {
     }), 'mihomo')).toBeNull();
   });
 
-  it('keeps no-supported-node readiness warnings when compatibility warnings are disabled', () => {
-    const warnings = resolveExportWarnings(makeExportData({
-      nodes: [makeNode('node-naive', 'Naive 01', { protocol: 'naive' })],
-    }), 'mihomo', {
-      showCompatibilityWarnings: false,
-    });
-
-    expect(warnings).toContainEqual(expect.objectContaining({
-      client: 'mihomo',
-      level: 'unsupported',
-      message: expect.stringContaining('没有可导出到 mihomo 的节点'),
-    }));
-    expect(warnings).not.toContainEqual(expect.objectContaining({
-      nodeId: 'node-naive',
-      message: expect.stringContaining('naive'),
-    }));
-  });
-
   it('does not warn when MATCH is omitted because exporters add the fallback', () => {
-    const warnings = resolveExportWarnings(makeExportData({ rules: [] }), 'mihomo', { showCompatibilityWarnings: true });
+    const warnings = resolveExportWarnings(makeExportData({ rules: [] }), 'mihomo');
 
     expect(warnings).not.toContainEqual(expect.objectContaining({
       message: expect.stringContaining('缺少 MATCH'),
@@ -110,7 +92,7 @@ describe('export validation', () => {
   it('warns about duplicate node names', () => {
     const warnings = resolveExportWarnings(makeExportData({
       nodes: [makeNode('node-1', 'HK 01'), makeNode('node-2', 'HK 01')],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       level: 'partial',
@@ -121,7 +103,7 @@ describe('export validation', () => {
   it('warns when an enabled URL source has a refresh error', () => {
     const warnings = resolveExportWarnings(makeExportData({
       sources: [makeSource('source-1', 'Airport A', { lastRefreshError: 'HTTP 401' })],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       level: 'unsupported',
@@ -134,7 +116,7 @@ describe('export validation', () => {
   it('warns when an enabled URL source has never refreshed successfully', () => {
     const warnings = resolveExportWarnings(makeExportData({
       sources: [makeSource('source-1', 'Airport A', { nodeCount: 0, lastUpdated: undefined })],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       level: 'partial',
@@ -147,7 +129,7 @@ describe('export validation', () => {
       groups: [makeGroup('proxy', 'PROXY', ['missing-child'])],
       rules: [makeRule('rule-1', 'missing-rule-target', 'DOMAIN-SUFFIX', 'example.com')],
       remoteSets: [makeRemoteSet('remote-1', 'missing-remote-target')],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toEqual(expect.arrayContaining([
       expect.objectContaining({ groupId: 'proxy', level: 'unsupported', remediation: { target: 'groups', id: 'proxy' } }),
@@ -160,7 +142,7 @@ describe('export validation', () => {
     const warnings = resolveExportWarnings(makeExportData({
       groups: [makeGroup('empty-auto', 'US Auto', [], { collectionIds: ['collection-us'] })],
       collectionNodeNames: {},
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       groupId: 'empty-auto',
@@ -174,7 +156,7 @@ describe('export validation', () => {
       nodes: [makeNode('node-1', 'HK 01')],
       groups: [makeGroup('hk-auto', 'HK Auto', [], { collectionIds: ['collection-hk'] })],
       collectionNodeNames: { 'collection-hk': ['HK 01', 'HK Missing'] },
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       groupId: 'hk-auto',
@@ -196,7 +178,7 @@ describe('export validation', () => {
       ],
       groups: [makeGroup('auto', 'Auto', [], { collectionIds: ['collection-auto'] })],
       collectionNodeNames: { 'collection-auto': ['HK 01', 'Naive 01'] },
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -222,7 +204,7 @@ describe('export validation', () => {
       nodes: [makeNode('node-wg', 'WG 01', { protocol: 'wireguard' })],
       groups: [makeGroup('auto', 'Auto', [], { collectionIds: ['collection-auto'] })],
       collectionNodeNames: { 'collection-auto': ['WG 01'] },
-    }), 'singbox', { showCompatibilityWarnings: true });
+    }), 'singbox');
 
     expect(warnings).not.toContainEqual(expect.objectContaining({
       nodeId: 'node-wg',
@@ -238,7 +220,7 @@ describe('export validation', () => {
       nodes: [makeNode('node-wg', 'WG 01', { protocol: 'wireguard' })],
       groups: [makeGroup('auto', 'Auto', [], { collectionIds: ['collection-auto'] })],
       collectionNodeNames: { 'collection-auto': ['WG 01'] },
-    }), 'quantumultx', { showCompatibilityWarnings: true });
+    }), 'quantumultx');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       nodeId: 'node-wg',
@@ -265,7 +247,7 @@ describe('export validation', () => {
     const warnings = resolveExportWarnings(makeExportData({
       groups: [group],
       rules: [implicitNoResolve, sourceRule, unsupportedAsn, processPath],
-    }), 'singbox', { showCompatibilityWarnings: true });
+    }), 'singbox');
 
     expect(warnings).not.toContainEqual(expect.objectContaining({
       ruleId: implicitNoResolve.id,
@@ -291,7 +273,7 @@ describe('export validation', () => {
     const invalidRule = makeRule('invalid-cidr', group.id, 'IP-CIDR', '999.1.1.1/24');
     const data = makeExportData({ groups: [group], rules: [invalidRule] });
 
-    expect(resolveExportWarnings(data, 'mihomo', { showCompatibilityWarnings: true })).toContainEqual(expect.objectContaining({
+    expect(resolveExportWarnings(data, 'mihomo')).toContainEqual(expect.objectContaining({
       ruleId: invalidRule.id,
       level: 'unsupported',
       messageEn: expect.stringContaining('invalid payload'),
@@ -316,7 +298,7 @@ describe('export validation', () => {
       rules: [protocolTcp, protocolHttp, networkIcmp, portNoResolve],
     });
 
-    const mihomoWarnings = resolveExportWarnings(data, 'mihomo', { showCompatibilityWarnings: true });
+    const mihomoWarnings = resolveExportWarnings(data, 'mihomo');
     expect(mihomoWarnings).not.toContainEqual(expect.objectContaining({
       code: 'rule-converted',
     }));
@@ -324,7 +306,7 @@ describe('export validation', () => {
     const quantumultxWarnings = resolveExportWarnings(makeExportData({
       groups: [group],
       rules: [makeRule('domain-suffix', group.id, 'DOMAIN-SUFFIX', 'example.com')],
-    }), 'quantumultx', { showCompatibilityWarnings: true });
+    }), 'quantumultx');
     expect(quantumultxWarnings).toEqual([]);
     expect(mihomoWarnings).toContainEqual(expect.objectContaining({
       code: 'rule-unsupported',
@@ -351,7 +333,7 @@ describe('export validation', () => {
       }),
     }));
 
-    const singboxWarnings = resolveExportWarnings(data, 'singbox', { showCompatibilityWarnings: true });
+    const singboxWarnings = resolveExportWarnings(data, 'singbox');
     expect(singboxWarnings).not.toContainEqual(expect.objectContaining({
       code: 'rule-converted',
     }));
@@ -383,7 +365,7 @@ describe('export validation', () => {
       level: 'unsupported',
       message: expect.stringContaining('没有可导出到 loon 的节点'),
     }));
-    expect(resolveExportWarnings(data, 'loon', { showCompatibilityWarnings: true })).toEqual(expect.arrayContaining([
+    expect(resolveExportWarnings(data, 'loon')).toEqual(expect.arrayContaining([
       expect.objectContaining({
         nodeId: 'node-grpc',
         level: 'partial',
@@ -419,7 +401,7 @@ describe('export validation', () => {
       level: 'unsupported',
       message: expect.stringContaining('没有可导出到 egern 的节点'),
     }));
-    expect(resolveExportWarnings(data, 'egern', { showCompatibilityWarnings: true })).toEqual(expect.arrayContaining([
+    expect(resolveExportWarnings(data, 'egern')).toEqual(expect.arrayContaining([
       expect.objectContaining({
         nodeId: 'node-trojan-grpc',
         level: 'partial',
@@ -438,7 +420,7 @@ describe('export validation', () => {
         makeRule('match', 'proxy', 'MATCH', '', 0),
         makeRule('late', 'proxy', 'DOMAIN-SUFFIX', 'example.com', 1),
       ],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toEqual([]);
   });
@@ -449,7 +431,7 @@ describe('export validation', () => {
         makeRule('process', 'proxy', 'PROCESS-NAME', 'Example.app', 0),
         makeRule('match', 'proxy', 'MATCH', '', 999),
       ],
-    }), 'shadowrocket', { showCompatibilityWarnings: true });
+    }), 'shadowrocket');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       ruleId: 'process',
@@ -464,7 +446,7 @@ describe('export validation', () => {
         makeRule('regex', 'proxy', 'DOMAIN-REGEX', '^api\\.', 0),
         makeRule('match', 'proxy', 'MATCH', '', 999),
       ],
-    }), 'surge', { showCompatibilityWarnings: true });
+    }), 'surge');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       ruleId: 'regex',
@@ -479,7 +461,7 @@ describe('export validation', () => {
         makeRule('script', 'proxy', 'SCRIPT', 'script-path', 0),
         makeRule('match', 'proxy', 'MATCH', '', 999),
       ],
-    }), 'quantumultx', { showCompatibilityWarnings: true });
+    }), 'quantumultx');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       ruleId: 'script',
@@ -494,7 +476,7 @@ describe('export validation', () => {
         makeRule('process', 'proxy', 'PROCESS-NAME', 'Example.app', 0),
         makeRule('match', 'proxy', 'MATCH', '', 999),
       ],
-    }), 'nodes_raw', { showCompatibilityWarnings: true });
+    }), 'nodes_raw');
 
     expect(warnings).not.toContainEqual(expect.objectContaining({
       ruleId: 'process',
@@ -507,7 +489,7 @@ describe('export validation', () => {
       groups: [makeGroup('proxy', 'PROXY', ['missing-child'])],
       rules: [makeRule('rule-1', 'missing-rule-target', 'PROCESS-NAME', 'Example.app')],
       remoteSets: [makeRemoteSet('bad-url', 'missing-remote-target', { url: './local-rule.yaml', format: 'singbox' })],
-    }), 'nodes_raw', { showCompatibilityWarnings: true });
+    }), 'nodes_raw');
 
     expect(warnings).not.toContainEqual(expect.objectContaining({ groupId: 'proxy' }));
     expect(warnings).not.toContainEqual(expect.objectContaining({ ruleId: 'rule-1' }));
@@ -517,7 +499,7 @@ describe('export validation', () => {
   it('accepts WireGuard nodes for node-only subscriptions', () => {
     const warnings = resolveExportWarnings(makeExportData({
       nodes: [makeNode('node-wg', 'WG 01', { protocol: 'wireguard' })],
-    }), 'nodes_raw', { showCompatibilityWarnings: true });
+    }), 'nodes_raw');
 
     expect(findBlockingNodeExportWarning(makeExportData({
       nodes: [makeNode('node-wg', 'WG 01', { protocol: 'wireguard' })],
@@ -543,7 +525,7 @@ describe('export validation', () => {
         },
       },
     });
-    const warnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'nodes_raw', { showCompatibilityWarnings: true });
+    const warnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'nodes_raw');
 
     expect(findBlockingNodeExportWarning(makeExportData({ nodes: [node] }), 'nodes_raw')).toBeNull();
     expect(warnings).not.toContainEqual(expect.objectContaining({
@@ -563,7 +545,7 @@ describe('export validation', () => {
         extra: {},
       },
     });
-    const warnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'nodes_raw', { showCompatibilityWarnings: true });
+    const warnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'nodes_raw');
 
     expect(findBlockingNodeExportWarning(makeExportData({ nodes: [node] }), 'nodes_raw')).toBeNull();
     expect(warnings).not.toContainEqual(expect.objectContaining({
@@ -587,8 +569,8 @@ describe('export validation', () => {
         },
       },
     });
-    const warnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'mihomo', { showCompatibilityWarnings: true });
-    const singboxWarnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'singbox', { showCompatibilityWarnings: true });
+    const warnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'mihomo');
+    const singboxWarnings = resolveExportWarnings(makeExportData({ nodes: [node] }), 'singbox');
 
     expect(findEmptyNodeExportWarning(makeExportData({ nodes: [node] }), 'mihomo')).toBeNull();
     expect(findBlockingNodeExportWarning(makeExportData({ nodes: [node] }), 'singbox')).toEqual(
@@ -617,7 +599,7 @@ describe('export validation', () => {
       message: expect.stringContaining('没有可导出到 nodes_raw 的节点'),
     }));
 
-    expect(resolveExportWarnings(data, 'nodes_raw', { showCompatibilityWarnings: true })).toEqual(expect.arrayContaining([
+    expect(resolveExportWarnings(data, 'nodes_raw')).toEqual(expect.arrayContaining([
       expect.objectContaining({
         client: 'nodes_raw',
         level: 'unsupported',
@@ -635,7 +617,7 @@ describe('export validation', () => {
   it('does not report an exact remote rule set conversion as a warning', () => {
     const warnings = resolveExportWarnings(makeExportData({
       remoteSets: [makeRemoteSet('singbox-remote', 'proxy', { format: 'singbox' })],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toEqual([]);
   });
@@ -647,7 +629,7 @@ describe('export validation', () => {
         presetId: 'ai',
         format: 'mihomo',
       })],
-    }), 'singbox', { showCompatibilityWarnings: true });
+    }), 'singbox');
 
     expect(warnings).not.toContainEqual(expect.objectContaining({
       message: expect.stringContaining('不兼容 singbox'),
@@ -657,30 +639,11 @@ describe('export validation', () => {
   it('warns when a remote rule set URL is not downloadable', () => {
     const warnings = resolveExportWarnings(makeExportData({
       remoteSets: [makeRemoteSet('bad-url', 'proxy', { url: './local-rule.yaml' })],
-    }), 'mihomo', { showCompatibilityWarnings: true });
+    }), 'mihomo');
 
     expect(warnings).toContainEqual(expect.objectContaining({
       level: 'unsupported',
       message: expect.stringContaining('不是可下载的 http(s) 地址'),
-    }));
-  });
-
-  it('keeps readiness warnings when compatibility warnings are disabled', () => {
-    const warnings = resolveExportWarnings(makeExportData({
-      nodes: [],
-      rules: [
-        makeRule('process', 'proxy', 'PROCESS-NAME', 'Example.app', 0),
-        makeRule('match', 'proxy', 'MATCH', '', 999),
-      ],
-    }), 'shadowrocket', {
-      showCompatibilityWarnings: false,
-    });
-
-    expect(warnings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ message: expect.stringContaining('没有可导出的节点') }),
-    ]));
-    expect(warnings).not.toContainEqual(expect.objectContaining({
-      message: expect.stringContaining('PROCESS-NAME 不兼容 shadowrocket'),
     }));
   });
 });

@@ -8,16 +8,18 @@ const item = { id: 'item/1', name: 'Target' }
 
 function Harness({
   delayed = false,
+  loading,
   consumeParams,
   onEdit,
 }: {
   delayed?: boolean
+  loading?: boolean
   consumeParams?: readonly string[]
   onEdit: (value: typeof item, params: URLSearchParams) => void
 }) {
   const [items, setItems] = useState(delayed ? [] : [item])
   const location = useLocation()
-  useRequestedEdit(items, onEdit, consumeParams)
+  useRequestedEdit(items, onEdit, consumeParams, loading)
   return (
     <>
       <span>{location.search || 'no-query'}</span>
@@ -66,5 +68,17 @@ describe('useRequestedEdit', () => {
     const requestParams = onEdit.mock.calls[0]?.[1] as URLSearchParams
     expect(requestParams.get('nativeSource')).toBe('singbox')
     expect(requestParams.get('view')).toBe('compact')
+  })
+
+  it('clears a stale edit query parameter once loading finishes without a matching item', async () => {
+    const onEdit = vi.fn()
+    render(
+      <MemoryRouter initialEntries={['/rules?edit=missing-id']}>
+        <Harness loading={false} onEdit={onEdit} />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('no-query')).toBeInTheDocument()
+    expect(onEdit).not.toHaveBeenCalled()
   })
 })

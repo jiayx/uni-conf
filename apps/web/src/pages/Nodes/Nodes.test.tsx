@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import type { ProxyNode } from '@uni-conf/types'
 import i18n from '@/i18n'
+import { Toaster } from '@/components/ui/Toast/Toaster'
 import { Nodes } from './Nodes'
 
 const stores = vi.hoisted(() => ({
@@ -148,7 +149,7 @@ describe('Nodes filters', () => {
   it('reports clipboard permission failures', async () => {
     vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'))
     const user = userEvent.setup()
-    render(<MemoryRouter><Nodes /></MemoryRouter>)
+    render(<MemoryRouter><Nodes /><Toaster /></MemoryRouter>)
 
     await user.click(await screen.findByRole('button', { name: 'Copy node URI for Hong Kong Premium' }))
 
@@ -156,13 +157,15 @@ describe('Nodes filters', () => {
   })
 
   it('opens manual entry directly from the dashboard setup link', async () => {
+    const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/nodes?create=1']}><Nodes /></MemoryRouter>)
 
     const dialog = await screen.findByRole('dialog', { name: 'Manual Entry' })
+    expect(within(dialog).getByRole('tab', { name: 'Paste URI', selected: true })).toBeInTheDocument()
     expect(within(dialog).getByRole('textbox', { name: 'Node URI' })).toBeInTheDocument()
     expect(within(dialog).getByText(/detect its protocol and connection settings/)).toBeInTheDocument()
-    expect(within(dialog).getByRole('group', { name: 'Common protocols' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('group', { name: 'Other protocols' })).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('tab', { name: 'Manual Form' }))
     expect(within(dialog).getByRole('combobox', { name: 'Protocol' })).toHaveValue('ss')
   })
 
@@ -187,6 +190,7 @@ describe('Nodes filters', () => {
     render(<MemoryRouter initialEntries={['/nodes?create=1']}><Nodes /></MemoryRouter>)
 
     const dialog = await screen.findByRole('dialog', { name: 'Manual Entry' })
+    await user.click(within(dialog).getByRole('tab', { name: 'Manual Form' }))
     await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), '🇩🇪 Frankfurt Premium')
     await user.type(within(dialog).getByRole('textbox', { name: 'Server' }), 'de.example.com')
     await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Protocol' }), 'socks5')
@@ -210,6 +214,7 @@ describe('Nodes filters', () => {
     render(<MemoryRouter initialEntries={['/nodes?create=1']}><Nodes /></MemoryRouter>)
 
     const dialog = await screen.findByRole('dialog', { name: 'Manual Entry' })
+    await user.click(within(dialog).getByRole('tab', { name: 'Manual Form' }))
     await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'Singapore Edge')
     await user.type(within(dialog).getByRole('textbox', { name: 'Server' }), 'sg.example.com')
     await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Protocol' }), 'socks5')
@@ -321,19 +326,16 @@ describe('Nodes filters', () => {
     render(<MemoryRouter><Nodes /></MemoryRouter>)
 
     await user.click(await screen.findByRole('button', { name: 'Edit' }))
-    const authentication = await screen.findByRole('group', { name: 'Authentication' })
-    const tlsIdentity = screen.getByRole('group', { name: 'TLS identity' })
-    const connectionOptions = screen.getByRole('group', { name: 'Connection options' })
-    expect(within(authentication).getByLabelText('Password *')).toBeInTheDocument()
-    expect(within(tlsIdentity).getByLabelText('SNI')).toBeInTheDocument()
-    expect(within(tlsIdentity).getByLabelText('Client Fingerprint')).toBeInTheDocument()
-    expect(within(tlsIdentity).getByLabelText('ALPN')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Password *')).toBeInTheDocument()
+    expect(screen.getByLabelText('SNI')).toBeInTheDocument()
+    expect(screen.getByLabelText('Client Fingerprint')).toBeInTheDocument()
+    expect(screen.getByLabelText('ALPN')).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: 'TLS' })).not.toBeInTheDocument()
 
-    const udpRelay = within(connectionOptions).getByRole('combobox', { name: 'UDP Relay' })
-    expect(within(connectionOptions).getByRole('checkbox', { name: 'Skip Cert Verify' })).toBeInTheDocument()
+    const udpRelay = screen.getByRole('combobox', { name: 'UDP Relay' })
+    expect(screen.getByRole('checkbox', { name: 'Skip Cert Verify' })).toBeInTheDocument()
     expect(udpRelay).toHaveValue('false')
-    const blockQuic = within(connectionOptions).getByRole('combobox', { name: 'Block QUIC' })
+    const blockQuic = screen.getByRole('combobox', { name: 'Block QUIC' })
     expect(blockQuic).toHaveValue('true')
 
     await user.selectOptions(udpRelay, 'true')
@@ -394,7 +396,7 @@ describe('Nodes filters', () => {
   it('reports row failures and exposes a named delete action', async () => {
     stores.nodes.updateNode.mockRejectedValueOnce(new Error('toggle failed'))
     const user = userEvent.setup()
-    render(<MemoryRouter><Nodes /></MemoryRouter>)
+    render(<MemoryRouter><Nodes /><Toaster /></MemoryRouter>)
 
     await user.click((await screen.findAllByRole('switch'))[0]!)
     expect(await screen.findByRole('alert')).toHaveTextContent('toggle failed')
@@ -406,6 +408,7 @@ describe('Nodes filters', () => {
     render(<MemoryRouter><Nodes /></MemoryRouter>)
 
     await user.click(await screen.findByRole('button', { name: 'Manual Entry' }))
+    await user.click(screen.getByRole('tab', { name: 'Manual Form' }))
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Draft Node')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
 

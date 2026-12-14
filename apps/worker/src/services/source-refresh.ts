@@ -1,8 +1,6 @@
 import { newId, now } from '../db/helpers'
 import {
-  extractSourceNodeGroupMarkerKey,
   MAX_SOURCE_CONTENT_BYTES,
-  parseSourceNodeGroupKey,
   proxyConnectionFingerprint,
   SOURCE_FORMATS,
   stableJsonStringify,
@@ -11,13 +9,10 @@ import type {
   NormalizedProxyConfig,
   ProxyProtocol,
   SourceFormat,
-  SourceImportDiffItem,
-  SourceNodeGroup,
   SourceRefreshResult,
 } from '@uni-conf/types'
 import { ensureZeroSetupDefaults } from './zero-setup'
 import { readResponseTextLimited, ResponseTooLargeError, safeRemoteFetch } from './safe-remote-fetch'
-import { discoverSourceRemoteRuleSets, prepareSourceRuleSetUpdates, syncSourceLinkedRemoteRuleSets } from './source-rule-sets'
 import { DEFAULT_WORKSPACE_ID } from './workspaces'
 import { detectAndParse, filterUsableParsedContent, type ParsedNodeRaw } from './source-parser'
 
@@ -52,7 +47,7 @@ export async function refreshSourceById(
     const { rawContent, subscriptionInfo } = await fetchSubscription(String(row.url), row.user_agent as string | null)
     return await applyParsedSourceContent(db, id, rawContent, subscriptionInfo, row.format, {
       reconcileDefaults: options.reconcileDefaults,
-      refresh: { revision, url: String(row.url) },
+      refresh: { revision },
     }, workspaceId)
   } catch (error) {
     if (!(error instanceof SourceRefreshError && error.status === 409)) {
@@ -84,14 +79,13 @@ export async function importSourceFromContent(
   id: string,
   rawContent: string,
   sourceFormatInput: unknown,
-  options: { nodeImportMode?: 'all' | 'new-only'; allowEmptyNewOnly?: boolean } = {},
+  options: { nodeImportMode?: 'all' | 'new-only' } = {},
   workspaceId = DEFAULT_WORKSPACE_ID,
 ): Promise<SourceRefreshResult> {
   const ts = now()
   await db.prepare(
     'UPDATE sources SET raw_content = ?, upload_bytes = NULL, download_bytes = NULL, total_bytes = NULL, expire_time = NULL, updated_at = ? WHERE id = ?',
   ).bind(rawContent, ts, id).run()
-  await syncSourceLinkedRemoteRuleSets(db, id, ts, workspaceId)
   return applyParsedSourceContent(db, id, rawContent, {}, sourceFormatInput, options, workspaceId)
 }
 
@@ -103,8 +97,7 @@ async function applyParsedSourceContent(
   sourceFormatInput: unknown,
   options: {
     nodeImportMode?: 'all' | 'new-only'
-    allowEmptyNewOnly?: boolean
-    refresh?: { revision: number; url: string }
+    refresh?: { revision: number }
     reconcileDefaults?: boolean
   } = {},
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -123,7 +116,7 @@ async function applyParsedSourceContent(
     ).bind(workspaceId, id).all<NodeDiffRow>()
     const indexes = createNodeDiffIndexes(otherRows)
     const seenIncoming = new Map<string, Set<string>>()
-    const nextNodes = parsedNodes.filter(node => classifyNodeImport(node, indexes, seenIncoming).status === 'new')
+    const nextNodes = parsedNodes.filter(node => classifyNodeImport(node, indexes, seenIncoming) === 'new')
     skippedExistingCount = parsedNodes.length - nextNodes.length
     parsedNodes = nextNodes
     const importedNames = new Set(parsedNodes.map(n => n.name))
@@ -132,8 +125,7 @@ async function applyParsedSourceContent(
       .filter(g => g.memberNames.length > 0)
   }
 
-  const canApplyEmptyNewOnly = options.nodeImportMode === 'new-only' && options.allowEmptyNewOnly && filteredContent.nodes.length > 0
-  if (parsedNodes.length === 0 && !canApplyEmptyNewOnly) {
+  if (parsedNodes.length === 0) {
     throw new SourceRefreshError(
       options.nodeImportMode === 'new-only'
         ? 'No new nodes remain after applying the import mode'
@@ -153,7 +145,6 @@ async function applyParsedSourceContent(
 
   const addedNodes: ParsedNodeRaw[] = []
   const updatedNodes: Array<{ id: string; node: ParsedNodeRaw }> = []
-  const nodeIdByName = new Map<string, string>()
   const matchedExistingIds = new Set<string>()
   const seenKeys = new Set<string>()
 
@@ -163,7 +154,6 @@ async function applyParsedSourceContent(
     const existing = existingByKey.get(key) ?? (parsedNameCounts.get(node.name) === 1 ? existingByUniqueName.get(node.name) : undefined)
     if (existing) {
       if (shouldUpdateNode(existing, node)) updatedNodes.push({ id: existing.id, node })
-      if (existing.enabled) nodeIdByName.set(node.name, existing.id)
       matchedExistingIds.add(existing.id)
     } else {
       addedNodes.push(node)
@@ -178,13 +168,10 @@ async function applyParsedSourceContent(
   if (options.refresh) {
     statements.push(db.prepare('UPDATE sources SET refresh_revision = ? WHERE id = ? AND workspace_id = ?')
       .bind(options.refresh.revision + 1, id, workspaceId))
-    const candidates = discoverSourceRemoteRuleSets(rawContent, sourceFormat, options.refresh.url)
-    statements.push(...await prepareSourceRuleSetUpdates(db, id, ts, workspaceId, candidates))
   }
 
   for (const node of addedNodes) {
     const nodeId = newId()
-    nodeIdByName.set(node.name, nodeId)
     statements.push(db.prepare(
       `INSERT INTO nodes (id, source_id, name, protocol, server, port, country, country_code, enabled, tags, notes, raw_config, parsed_config, is_manual, created_at, updated_at, workspace_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?, 0, ?, ?, ?)`,
@@ -215,7 +202,6 @@ async function applyParsedSourceContent(
     subscriptionInfo.totalBytes ?? null, subscriptionInfo.expireTime ?? null,
     JSON.stringify(parsedGroups), rawContent, ts, id,
   ))
-  statements.push(...await prepareSourceGroupUpdates(db, id, parsedGroups, nodeIdByName, ts, workspaceId))
 
   try {
     await db.batch(statements)
@@ -231,30 +217,6 @@ async function applyParsedSourceContent(
     sourceId: id, success: true, nodeCount, addedCount: addedNodes.length, updatedCount: updatedNodes.length,
     removedCount: toRemove.length, excludedCount, skippedExistingCount, sourceGroupCount: parsedGroups.length, format,
   }
-}
-
-async function prepareSourceGroupUpdates(
-  db: D1Database, sourceId: string, groups: SourceNodeGroup[], nodeIdByName: Map<string, string>, ts: string, workspaceId: string,
-): Promise<D1PreparedStatement[]> {
-  const { results: collections } = await db.prepare(
-    "SELECT id, node_ids, notes, empty_selection FROM collections WHERE workspace_id = ? AND notes IS NOT NULL AND notes != ''",
-  ).bind(workspaceId).all<{ id: string; node_ids: string | null; notes: string | null; empty_selection: number }>()
-  const groupByName = new Map(groups.map(group => [group.name, group]))
-  const statements: D1PreparedStatement[] = []
-
-  for (const collection of collections) {
-    const key = extractSourceNodeGroupMarkerKey(collection.notes)
-    const marker = key ? parseSourceNodeGroupKey(key) : null
-    if (!marker || marker.sourceId !== sourceId) continue
-    const nodeIds = (groupByName.get(marker.groupName)?.memberNames ?? [])
-      .map(name => nodeIdByName.get(name))
-      .filter((nid): nid is string => Boolean(nid))
-    const nextNodeIds = JSON.stringify([...new Set(nodeIds)])
-    if (collection.node_ids === nextNodeIds && Boolean(collection.empty_selection) === (nodeIds.length === 0)) continue
-    statements.push(db.prepare('UPDATE collections SET node_ids = ?, updated_at = ?, empty_selection = ? WHERE id = ?')
-      .bind(nextNodeIds, ts, nodeIds.length ? 0 : 1, collection.id))
-  }
-  return statements
 }
 
 export async function recordSourceRefreshError(db: D1Database, id: string, error: string): Promise<void> {
@@ -306,7 +268,7 @@ export function classifyNodeImport(
   node: NodeDiffRow,
   indexes: NodeDiffIndexes,
   seenIncoming: Map<string, Set<string>>,
-): Pick<SourceImportDiffItem, 'status' | 'changes'> {
+): 'new' | 'duplicate' | 'conflict' {
   const exactKey = nodeDiffExactKey(node)
   const fingerprint = nodeDiffConfigFingerprint(node)
   const incomingFingerprints = seenIncoming.get(exactKey) ?? new Set<string>()
@@ -314,24 +276,15 @@ export function classifyNodeImport(
   if (exactRows.some(row => nodeDiffConfigFingerprint(row) === fingerprint) || incomingFingerprints.has(fingerprint)) {
     incomingFingerprints.add(fingerprint)
     seenIncoming.set(exactKey, incomingFingerprints)
-    return { status: 'duplicate', changes: [] }
+    return 'duplicate'
   }
   const hasIncomingConflict = incomingFingerprints.size > 0
   incomingFingerprints.add(fingerprint)
   seenIncoming.set(exactKey, incomingFingerprints)
-  if (exactRows.length > 0 || hasIncomingConflict) {
-    return { status: 'conflict', changes: [{ field: 'configuration', before: 'stored', after: 'imported' }] }
-  }
+  if (exactRows.length > 0 || hasIncomingConflict) return 'conflict'
 
   const existing = indexes.byName.get(node.name) ?? indexes.byEndpoint.get(`${node.server}\u0000${node.port}`)
-  if (!existing) return { status: 'new', changes: [] }
-  const changes = [
-    existing.name !== node.name ? { field: 'name', before: existing.name, after: node.name } : null,
-    existing.server !== node.server ? { field: 'server', before: existing.server, after: node.server } : null,
-    Number(existing.port) !== node.port ? { field: 'port', before: String(existing.port), after: String(node.port) } : null,
-    existing.protocol !== node.protocol ? { field: 'protocol', before: existing.protocol, after: node.protocol } : null,
-  ].filter((item): item is NonNullable<typeof item> => item !== null)
-  return { status: 'conflict', changes }
+  return existing ? 'conflict' : 'new'
 }
 
 export const nodeDiffExactKey = (node: { name: string; server: string; port: number; protocol: string }) =>

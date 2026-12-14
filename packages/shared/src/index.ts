@@ -33,7 +33,6 @@ export interface TrafficMultiplierInfo {
 export const AUTO_NODE_GROUP_PREFIX = '[uni-conf:auto-node-group]'
 export const DEFAULT_NODE_POOL_COLLECTION_ID = 'builtin-default-node-pool'
 export const DEFAULT_NODE_POOL_PREFIX = '[uni-conf:default-node-pool]'
-const SOURCE_NODE_GROUP_PREFIX = '[uni-conf:source-node-group]'
 export const MAX_NODE_SEARCH_LENGTH = 200
 export const MAX_NODE_BATCH_SELECTION = 500
 export const MAX_RULE_BATCH_SELECTION = 500
@@ -264,38 +263,6 @@ function normalizeProxyExtra(rawConfig: Record<string, unknown>): Record<string,
 export const SOURCE_FORMATS = [
   'auto', 'clash', 'mihomo', 'singbox', 'base64', 'surge', 'loon', 'quantumultx', 'shadowrocket', 'raw',
 ] as const satisfies readonly SourceFormat[]
-
-export interface SourceNodeGroupMarker {
-  sourceId: string
-  groupName: string
-}
-
-export function makeSourceNodeGroupKey(sourceId: string, groupName: string): string {
-  return `${sourceId}:${encodeURIComponent(groupName)}`
-}
-
-export function makeSourceNodeGroupMarker(sourceId: string, groupName: string): string {
-  return `${SOURCE_NODE_GROUP_PREFIX} ${makeSourceNodeGroupKey(sourceId, groupName)}`
-}
-
-export function extractSourceNodeGroupMarkerKey(notes?: string | null): string | null {
-  if (!notes?.startsWith(SOURCE_NODE_GROUP_PREFIX)) return null
-  return notes.slice(SOURCE_NODE_GROUP_PREFIX.length).trim() || null
-}
-
-export function parseSourceNodeGroupKey(key: string): SourceNodeGroupMarker | null {
-  const separatorIndex = key.indexOf(':')
-  if (separatorIndex <= 0 || separatorIndex === key.length - 1) return null
-  const sourceId = key.slice(0, separatorIndex).trim()
-  const encodedGroupName = key.slice(separatorIndex + 1).trim()
-  if (!sourceId || !encodedGroupName) return null
-  try {
-    const groupName = decodeURIComponent(encodedGroupName)
-    return groupName ? { sourceId, groupName } : null
-  } catch {
-    return null
-  }
-}
 
 export const GLOBAL_NODE_OUTLET_GROUP_IDS = [
   'builtin-all-nodes', 'builtin-node-select', 'builtin-auto-select', 'builtin-fallback-select',
@@ -947,7 +914,7 @@ export const ROUTING_POLICY_SCENARIOS: RoutingPolicyScenario[] = [
   { id: 'finance', groupNames: ['Crypto'] },
   { id: 'brokerage', groupNames: ['Broker'] },
   { id: 'diagnostics', groupNames: ['Speedtest'] },
-  { id: 'platform', groupNames: ['Apple', 'Microsoft', 'Google'] },
+  { id: 'platform', groupNames: ['Apple'] },
 ]
 
 export const DEFAULT_ROUTING_POLICY_SCENARIOS: RoutingPolicyScenarioId[] = ['ai-development', 'streaming', 'diagnostics']

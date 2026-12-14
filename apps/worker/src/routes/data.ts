@@ -25,22 +25,20 @@ const TABLES = [
   'remote_rule_sets',
   'export_configs',
   'app_settings',
-  'source_import_runs',
 ] as const
 
 const MAX_BACKUP_ROWS = 100_000
-const BACKUP_VERSION = 9
+const BACKUP_VERSION = 10
 
 const TABLE_COLUMNS = {
   sources: ['id', 'name', 'type', 'url', 'format', 'enabled', 'node_count', 'last_updated', 'last_refresh_error', 'update_interval', 'user_agent', 'notes', 'tags', 'source_groups', 'raw_content', 'upload_bytes', 'download_bytes', 'total_bytes', 'expire_time', 'created_at', 'updated_at'],
   nodes: ['id', 'source_id', 'name', 'protocol', 'server', 'port', 'country', 'country_code', 'enabled', 'tags', 'notes', 'raw_config', 'parsed_config', 'is_manual', 'created_at', 'updated_at'],
-  collections: ['id', 'name', 'source_ids', 'node_ids', 'empty_selection', 'filters', 'renames', 'dedup', 'sort', 'sort_country_order', 'enabled', 'notes', 'created_at', 'updated_at'],
+  collections: ['id', 'name', 'source_ids', 'node_ids', 'empty_selection', 'filters', 'dedup', 'sort', 'enabled', 'notes', 'created_at', 'updated_at'],
   groups: ['id', 'name', 'type', 'collection_ids', 'group_ids', 'builtins', 'test_url', 'interval', 'tolerance', 'lazy', 'enabled', 'sort_order', 'is_builtin', 'created_at', 'updated_at'],
   rules: ['id', 'name', 'type', 'payload', 'no_resolve', 'target_group_id', 'enabled', 'sort_order', 'notes', 'compatibility', 'created_at', 'updated_at'],
-  remote_rule_sets: ['id', 'name', 'url', 'format', 'behavior', 'preset_source', 'preset_id', 'source_overrides', 'source_id', 'source_rule_set_key', 'source_missing', 'target_group_id', 'target_override_group_id', 'update_interval', 'enabled', 'sort_order', 'last_updated', 'notes', 'created_at', 'updated_at'],
-  export_configs: ['id', 'name', 'format', 'token', 'enabled', 'include_collection_ids', 'include_group_ids', 'include_rule_ids', 'include_remote_set_ids', 'rule_set_conversion_policy', 'created_at', 'updated_at'],
-  app_settings: ['id', 'language', 'theme', 'unmatched_traffic_policy', 'routing_policy_scenarios', 'routing_outlet_preferences', 'export_node_naming_mode', 'dns_real_ip_domains', 'default_export_token', 'show_compatibility_warnings', 'rule_set_conversion_policy', 'enable_auto_refresh', 'auto_refresh_interval', 'auto_node_groups_enabled', 'auto_node_group_types', 'auto_node_group_keys', 'auto_node_group_include_flag', 'updated_at'],
-  source_import_runs: ['id', 'source_id', 'source_name', 'format', 'node_import_mode', 'status', 'node_count', 'added_count', 'updated_count', 'skipped_existing_count', 'rule_count', 'remote_rule_set_count', 'skipped_rule_count', 'conflict_count', 'refresh_error', 'structured_error', 'structured_changes', 'created_at', 'completed_at', 'undone_at'],
+  remote_rule_sets: ['id', 'name', 'url', 'format', 'behavior', 'preset_source', 'preset_id', 'source_overrides', 'target_group_id', 'target_override_group_id', 'update_interval', 'enabled', 'sort_order', 'last_updated', 'notes', 'created_at', 'updated_at'],
+  export_configs: ['id', 'name', 'format', 'token', 'enabled', 'created_at', 'updated_at'],
+  app_settings: ['id', 'language', 'theme', 'unmatched_traffic_policy', 'routing_policy_scenarios', 'routing_outlet_preferences', 'export_node_naming_mode', 'dns_real_ip_domains', 'default_export_token', 'enable_auto_refresh', 'auto_refresh_interval', 'auto_node_groups_enabled', 'auto_node_group_types', 'auto_node_group_keys', 'auto_node_group_include_flag', 'updated_at'],
 } as const satisfies Record<TableName, readonly string[]>
 
 type TableName = typeof TABLES[number]
@@ -49,13 +47,12 @@ type ExportPayload = Record<TableName, Record<string, unknown>[]>
 const NON_NULL_COLUMNS = {
   sources: ['id', 'name', 'type', 'format', 'enabled', 'node_count', 'tags', 'source_groups', 'created_at', 'updated_at'],
   nodes: ['id', 'source_id', 'name', 'protocol', 'server', 'port', 'enabled', 'tags', 'raw_config', 'parsed_config', 'is_manual', 'created_at', 'updated_at'],
-  collections: ['id', 'name', 'source_ids', 'node_ids', 'empty_selection', 'filters', 'renames', 'dedup', 'sort', 'enabled', 'created_at', 'updated_at'],
+  collections: ['id', 'name', 'source_ids', 'node_ids', 'empty_selection', 'filters', 'dedup', 'sort', 'enabled', 'created_at', 'updated_at'],
   groups: ['id', 'name', 'type', 'collection_ids', 'group_ids', 'builtins', 'enabled', 'sort_order', 'is_builtin', 'created_at', 'updated_at'],
   rules: ['id', 'type', 'payload', 'no_resolve', 'target_group_id', 'enabled', 'sort_order', 'compatibility', 'created_at', 'updated_at'],
-  remote_rule_sets: ['id', 'name', 'url', 'format', 'behavior', 'source_overrides', 'source_missing', 'target_group_id', 'update_interval', 'enabled', 'sort_order', 'created_at', 'updated_at'],
-  export_configs: ['id', 'name', 'format', 'token', 'enabled', 'include_collection_ids', 'include_group_ids', 'include_rule_ids', 'include_remote_set_ids', 'created_at', 'updated_at'],
-  app_settings: ['id', 'language', 'theme', 'unmatched_traffic_policy', 'routing_policy_scenarios', 'export_node_naming_mode', 'dns_real_ip_domains', 'show_compatibility_warnings', 'rule_set_conversion_policy', 'enable_auto_refresh', 'auto_refresh_interval', 'auto_node_groups_enabled', 'auto_node_group_types', 'auto_node_group_include_flag', 'updated_at'],
-  source_import_runs: ['id', 'source_name', 'format', 'node_import_mode', 'status', 'node_count', 'added_count', 'updated_count', 'skipped_existing_count', 'rule_count', 'remote_rule_set_count', 'skipped_rule_count', 'conflict_count', 'structured_changes', 'created_at'],
+  remote_rule_sets: ['id', 'name', 'url', 'format', 'behavior', 'source_overrides', 'target_group_id', 'update_interval', 'enabled', 'sort_order', 'created_at', 'updated_at'],
+  export_configs: ['id', 'name', 'format', 'token', 'enabled', 'created_at', 'updated_at'],
+  app_settings: ['id', 'language', 'theme', 'unmatched_traffic_policy', 'routing_policy_scenarios', 'export_node_naming_mode', 'dns_real_ip_domains', 'enable_auto_refresh', 'auto_refresh_interval', 'auto_node_groups_enabled', 'auto_node_group_types', 'auto_node_group_include_flag', 'updated_at'],
 } as const satisfies Record<TableName, readonly string[]>
 
 app.get('/export', async (c) => {
@@ -206,9 +203,6 @@ function validateBackupRowShape(table: TableName, row: Record<string, unknown>, 
     if (err) return `remote_rule_sets[${index}].source_overrides ${err}`
   }
   if (table === 'export_configs') {
-    if (row.rule_set_conversion_policy !== null && row.rule_set_conversion_policy !== 'compatible' && row.rule_set_conversion_policy !== 'strict') {
-      return `export_configs[${index}].rule_set_conversion_policy is invalid`
-    }
     if (!isExportFormat(row.format)) return `export_configs[${index}].format is invalid`
   }
   if (table === 'app_settings') {
@@ -219,10 +213,6 @@ function validateBackupRowShape(table: TableName, row: Record<string, unknown>, 
     } catch {
       return `app_settings[${index}].dns_real_ip_domains must contain a valid JSON string array`
     }
-  }
-  if (table === 'source_import_runs') {
-    if (!['all', 'new-only'].includes(String(row.node_import_mode))) return `source_import_runs[${index}].node_import_mode is invalid`
-    if (!['running', 'success', 'partial', 'undone'].includes(String(row.status))) return `source_import_runs[${index}].status is invalid`
   }
   return undefined
 }
@@ -254,7 +244,7 @@ function validateBackupRelations(tables: ExportPayload): string | undefined {
     idsByTable[table] = ids
   }
 
-  const { sources: sourceIds, nodes: nodeIds, collections: collectionIds, groups: groupIds, rules: ruleIds, remote_rule_sets: remoteSetIds } = idsByTable
+  const { sources: sourceIds, nodes: nodeIds, collections: collectionIds, groups: groupIds } = idsByTable
   const exportTokens = new Set<string>()
   for (const [index, row] of tables.export_configs.entries()) {
     if (typeof row.token !== 'string' || !row.token.trim()) return `export_configs[${index}].token must be a non-empty string`
@@ -264,19 +254,6 @@ function validateBackupRelations(tables: ExportPayload): string | undefined {
 
   for (const [index, row] of tables.nodes.entries()) {
     if (typeof row.source_id !== 'string' || !sourceIds.has(row.source_id)) return `nodes[${index}] references a missing source`
-  }
-  for (const [index, row] of tables.source_import_runs.entries()) {
-    if (row.source_id != null && (typeof row.source_id !== 'string' || !sourceIds.has(row.source_id))) {
-      return `source_import_runs[${index}] references a missing source`
-    }
-  }
-  for (const [index, row] of tables.remote_rule_sets.entries()) {
-    if (row.source_id != null && (typeof row.source_id !== 'string' || !sourceIds.has(row.source_id))) {
-      return `remote_rule_sets[${index}] references a missing source`
-    }
-    if (row.source_id != null && (typeof row.source_rule_set_key !== 'string' || !row.source_rule_set_key.trim())) {
-      return `remote_rule_sets[${index}].source_rule_set_key must identify the linked source rule set`
-    }
   }
 
   for (const [index, row] of tables.collections.entries()) {
@@ -317,17 +294,6 @@ function validateBackupRelations(tables: ExportPayload): string | undefined {
     }
   }
 
-  for (const [index, row] of tables.export_configs.entries()) {
-    for (const [column, allowedIds, label] of [
-      ['include_collection_ids', collectionIds, 'collection'],
-      ['include_group_ids', groupIds, 'group'],
-      ['include_rule_ids', ruleIds, 'rule'],
-      ['include_remote_set_ids', remoteSetIds, 'remote rule set'],
-    ] as const) {
-      const error = validateJsonReferences(row[column], `export_configs[${index}].${column}`, allowedIds, label)
-      if (error) return error
-    }
-  }
   return undefined
 }
 

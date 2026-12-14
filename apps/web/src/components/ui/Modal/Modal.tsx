@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../Button/Button'
@@ -14,6 +14,7 @@ interface ModalProps {
   size?: 'sm' | 'md' | 'lg'
   closeDisabled?: boolean
   dirty?: boolean
+  onSubmit?: (event: FormEvent<HTMLFormElement>) => void
 }
 
 export function Modal({
@@ -26,6 +27,7 @@ export function Modal({
   size = 'md',
   closeDisabled = false,
   dirty = false,
+  onSubmit,
 }: ModalProps) {
   const { t } = useTranslation()
   const hasBody = children != null
@@ -50,6 +52,32 @@ export function Modal({
     onOpenChange(false)
   }
 
+  const bodyAndFooter = (
+    <>
+      {hasBody && <div className={styles.body}>{children}</div>}
+      {(footer || discardRequested) && (
+        <div className={styles.footer}>
+          {discardRequested ? (
+            <div className={styles.discardPrompt} role="alert">
+              <div className={styles.discardMessage}>
+                <strong>{t('common.unsaved_changes_title')}</strong>
+                <span>{t('common.unsaved_changes_close_confirm')}</span>
+              </div>
+              <div className={styles.discardActions}>
+                <Button variant="secondary" autoFocus onClick={() => setDiscardRequested(false)}>
+                  {t('common.continue_editing')}
+                </Button>
+                <Button variant="danger" onClick={discardAndClose}>
+                  {t('common.discard_changes')}
+                </Button>
+              </div>
+            </div>
+          ) : footer}
+        </div>
+      )}
+    </>
+  )
+
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Portal>
@@ -59,8 +87,20 @@ export function Modal({
           className={`${styles.content} ${styles[size]} ${hasBody ? '' : styles.noBody}`}
           tabIndex={-1}
           onOpenAutoFocus={event => {
+            const container = contentRef.current
+            const active = document.activeElement
+            if (container && active instanceof HTMLElement && container.contains(active) && active !== container) {
+              event.preventDefault()
+              return
+            }
+            const autoFocused = container?.querySelector<HTMLElement>('[autofocus]')
+            if (autoFocused) {
+              event.preventDefault()
+              autoFocused.focus()
+              return
+            }
             event.preventDefault()
-            contentRef.current?.focus()
+            container?.focus()
           }}
         >
           <div className={styles.header}>
@@ -76,27 +116,11 @@ export function Modal({
               </button>
             </Dialog.Close>
           </div>
-          {hasBody && <div className={styles.body}>{children}</div>}
-          {(footer || discardRequested) && (
-            <div className={styles.footer}>
-              {discardRequested ? (
-                <div className={styles.discardPrompt} role="alert">
-                  <div className={styles.discardMessage}>
-                    <strong>{t('common.unsaved_changes_title')}</strong>
-                    <span>{t('common.unsaved_changes_close_confirm')}</span>
-                  </div>
-                  <div className={styles.discardActions}>
-                    <Button variant="secondary" autoFocus onClick={() => setDiscardRequested(false)}>
-                      {t('common.continue_editing')}
-                    </Button>
-                    <Button variant="danger" onClick={discardAndClose}>
-                      {t('common.discard_changes')}
-                    </Button>
-                  </div>
-                </div>
-              ) : footer}
-            </div>
-          )}
+          {onSubmit ? (
+            <form className={styles.form} onSubmit={onSubmit} noValidate>
+              {bodyAndFooter}
+            </form>
+          ) : bodyAndFooter}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -107,7 +131,7 @@ export function ModalClose({ children }: { children: ReactElement }) {
   return <Dialog.Close asChild>{children}</Dialog.Close>
 }
 
-interface FormModalProps extends Omit<ModalProps, 'footer' | 'onOpenChange'> {
+interface FormModalProps extends Omit<ModalProps, 'footer' | 'onOpenChange' | 'onSubmit'> {
   onClose: () => void
   onSave: () => void | Promise<void>
   saving?: boolean
@@ -130,20 +154,27 @@ export function FormModal({
 }: FormModalProps) {
   const { t } = useTranslation()
   const lockClose = closeDisabled ?? saving
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (saving || saveDisabled) return
+    void onSave()
+  }
+
   return (
     <Modal
       {...props}
       closeDisabled={lockClose}
       onOpenChange={open => { if (!open) onClose() }}
+      onSubmit={handleSubmit}
       footer={
         <>
           {footerExtra}
           <ModalClose>
-            <Button variant="secondary" disabled={lockClose}>
+            <Button type="button" variant="secondary" disabled={lockClose}>
               {cancelLabel ?? t('common.cancel')}
             </Button>
           </ModalClose>
-          <Button loading={saving} disabled={saveDisabled} onClick={() => void onSave()}>
+          <Button type="submit" loading={saving} disabled={saveDisabled}>
             {saveLabel ?? t('common.save')}
           </Button>
         </>

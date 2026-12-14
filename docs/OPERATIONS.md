@@ -60,7 +60,9 @@ DNS 接管只作用于进入客户端隧道的流量，应用内置 DoH 不属�
 在仓库根目录执行：
 
 ```bash
-pnpm exec wrangler secret put API_KEY --env production
+read -s UNICONF_API_KEY
+pnpm exec cf workers secrets update API_KEY --worker uni-conf --type secret_text --text "$UNICONF_API_KEY"
+unset UNICONF_API_KEY
 ```
 
 输入新的访问密钥后，重新打开管理页面并使用新密钥登录。

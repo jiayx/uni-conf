@@ -40,39 +40,12 @@ describe('source import helpers', () => {
     })
   })
 
-  it('adds structured migration only after the user confirms the preview', () => {
-    expect(buildImportSourcePayload({
-      content: 'proxies: []',
-      format: 'auto',
-      importStructured: true,
-    })).toEqual({ content: 'proxies: []', importStructured: true })
-  })
-
   it('includes the explicit new-only node decision', () => {
     expect(buildImportSourcePayload({
       content: 'proxies: []',
       format: 'auto',
-      importStructured: true,
       nodeImportMode: 'new-only',
-    })).toEqual({ content: 'proxies: []', importStructured: true, nodeImportMode: 'new-only' })
-  })
-
-  it('includes only explicitly selected structured conflict decisions', () => {
-    expect(buildImportSourcePayload({
-      content: 'rules: []',
-      format: 'mihomo',
-      importStructured: true,
-      structuredConflictResolutions: {
-        'rule:0:DOMAIN|example.com|0': 'use-imported',
-      },
-    })).toEqual({
-      content: 'rules: []',
-      format: 'mihomo',
-      importStructured: true,
-      structuredConflictResolutions: {
-        'rule:0:DOMAIN|example.com|0': 'use-imported',
-      },
-    })
+    })).toEqual({ content: 'proxies: []', nodeImportMode: 'new-only' })
   })
 
   it('rejects blank or whitespace-only content', () => {

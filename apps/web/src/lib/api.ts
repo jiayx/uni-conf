@@ -4,9 +4,6 @@ import type {
   SourceCreateResult,
   SourceImportInput,
   SourceImportPreview,
-  SourceImportRun,
-  SourceNodeRetryResult,
-  SourceStructuredRetryResult,
   SourceRemoteRuleSetCandidate,
   ProxyNode,
   NodeCollection,
@@ -15,6 +12,7 @@ import type {
   ProxyRule,
   RemoteRuleSet,
   RuleSetCatalog,
+  RuleSetCatalogSnapshot,
   ExportConfig,
   ExportFormat,
   SourceRefreshResult,
@@ -58,22 +56,44 @@ export class ApiError extends Error {
   }
 }
 
-function authHeaders(): Record<string, string> {
-  const apiKey = getStoredApiKey()
+type UnauthorizedListener = () => void
+const unauthorizedListeners = new Set<UnauthorizedListener>()
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) listener()
+}
+
+interface RequestOptions {
+  apiKey?: string
+  notifyOnUnauthorized?: boolean
+}
+
+function authHeaders(apiKeyOverride?: string): Record<string, string> {
+  const apiKey = apiKeyOverride !== undefined ? apiKeyOverride : getStoredApiKey()
   return {
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     'X-Workspace-Id': getActiveWorkspaceId(),
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, options?: RequestOptions): Promise<T> {
   const isFile = body instanceof Blob
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { 'Content-Type': isFile ? body.type : 'application/json', ...authHeaders() },
+    headers: { 'Content-Type': isFile ? body.type : 'application/json', ...authHeaders(options?.apiKey) },
     body: isFile ? body : body != null ? JSON.stringify(body) : undefined,
   })
-  if (res.status === 401) throw new UnauthorizedError()
+  if (res.status === 401) {
+    if (options?.notifyOnUnauthorized !== false) notifyUnauthorized()
+    throw new UnauthorizedError()
+  }
   let json: { success: boolean; data?: T; error?: string; code?: string; details?: ApiErrorDetails }
   try {
     const value: unknown = await res.json()
@@ -103,15 +123,18 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 async function fetchRaw(path: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(`${BASE}${path}`, { method: 'GET', headers: authHeaders(), ...init })
-  if (res.status === 401) throw new UnauthorizedError()
+  if (res.status === 401) {
+    notifyUnauthorized()
+    throw new UnauthorizedError()
+  }
   if (!res.ok) throw await toDownloadApiError(res)
   return res
 }
 
-const get = <T>(path: string) => request<T>('GET', path)
-const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
-const put = <T>(path: string, body?: unknown) => request<T>('PUT', path, body)
-const del = <T>(path: string) => request<T>('DELETE', path)
+const get = <T>(path: string, options?: RequestOptions) => request<T>('GET', path, undefined, options)
+const post = <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('POST', path, body, options)
+const put = <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PUT', path, body, options)
+const del = <T>(path: string, options?: RequestOptions) => request<T>('DELETE', path, undefined, options)
 const seg = (value: string): string => encodeURIComponent(value)
 
 function crudApi<T, TCreate, TUpdate = Partial<T>, TList = T, TCreateResult = T>(base: string) {
@@ -166,16 +189,6 @@ const sources = {
   ...crudApi<ProxySource, SourceCreateInput, Partial<ProxySource>, ProxySource, SourceCreateResult>('/sources'),
   import: (data: SourceImportInput): Promise<SourceCreateResult> => post('/sources/import', data),
   previewImport: (data: SourceImportInput): Promise<SourceImportPreview> => post('/sources/import/preview', data),
-  listImports: (): Promise<SourceImportRun[]> => get('/sources/imports'),
-  previewNodeRetry: (runId: string): Promise<SourceImportPreview> => post(`/sources/imports/${seg(runId)}/nodes/preview`),
-  retryNodeImport: (runId: string): Promise<SourceNodeRetryResult> => post(`/sources/imports/${seg(runId)}/nodes/retry`),
-  previewStructuredRetry: (runId: string): Promise<SourceImportPreview> => post(`/sources/imports/${seg(runId)}/structured/preview`),
-  retryStructuredImport: (
-    runId: string,
-    structuredConflictResolutions?: SourceImportInput['structuredConflictResolutions'],
-  ): Promise<SourceStructuredRetryResult> =>
-    post(`/sources/imports/${seg(runId)}/structured/retry`, { structuredConflictResolutions }),
-  undoImport: (runId: string): Promise<SourceImportRun> => post(`/sources/imports/${seg(runId)}/undo`),
   refresh: (id: string): Promise<SourceRefreshResult> => post(`/sources/${seg(id)}/refresh`),
   listRuleSets: (id: string): Promise<SourceRemoteRuleSetCandidate[]> => get(`/sources/${seg(id)}/rule-sets`),
 }
@@ -304,7 +317,10 @@ export const api = {
   system: { initialize: (): Promise<{ initialized: true }> => post('/initialize') },
   workspaces,
   sources,
-  ruleSetCatalogs: { getQuixotic: (): Promise<RuleSetCatalog> => get('/rule-set-catalogs/quixotic') },
+  ruleSetCatalogs: {
+    getQuixotic: (): Promise<RuleSetCatalog> => get('/rule-set-catalogs/quixotic'),
+    refresh: (): Promise<RuleSetCatalogSnapshot | RuleSetCatalog> => post('/rule-set-catalogs/refresh'),
+  },
   nodes,
   collections,
   groups,
@@ -313,5 +329,8 @@ export const api = {
   export: exportApi,
   dashboard: { stats: (): Promise<DashboardStats> => get('/dashboard/stats') },
   settings: settingsApi,
-  auth: { check: (): Promise<{ ok: boolean }> => get('/auth/check') },
+  auth: {
+    check: (apiKey?: string): Promise<{ ok: boolean }> =>
+      get('/auth/check', { apiKey, notifyOnUnauthorized: false }),
+  },
 }

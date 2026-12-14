@@ -3,4 +3,5 @@ export interface Env {
   KV: KVNamespace;
   ENVIRONMENT: string;
   API_KEY?: string;
+  GITHUB_TOKEN?: string;
 }

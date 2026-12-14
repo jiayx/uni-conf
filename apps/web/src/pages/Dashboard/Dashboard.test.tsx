@@ -3,7 +3,6 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { Dashboard } from './Dashboard'
-import { SetupGuideDialog } from '@/components/onboarding/SetupGuideDialog/SetupGuideDialog'
 import { api } from '@/lib/api'
 import i18n from '@/i18n'
 import type { DashboardStats } from '@uni-conf/types'
@@ -15,6 +14,12 @@ vi.mock('@/lib/api', async () => {
     api: {
       ...actual.api,
       dashboard: { stats: vi.fn() },
+      sources: {
+        ...actual.api.sources,
+        create: vi.fn(),
+        list: vi.fn(),
+        refresh: vi.fn(),
+      },
     },
   }
 })
@@ -72,7 +77,7 @@ describe('Dashboard', () => {
     expect(await screen.findByText('Subscription refresh failures: 2')).toBeInTheDocument()
   })
 
-  it('offers setup instead of quick export when no data exists', async () => {
+  it('renders an inline setup card instead of quick export when no data exists', async () => {
     vi.mocked(api.dashboard.stats).mockResolvedValue({
       ...stats,
       sourceCount: 0,
@@ -82,13 +87,70 @@ describe('Dashboard', () => {
     render(
       <MemoryRouter>
         <Dashboard />
-        <SetupGuideDialog />
       </MemoryRouter>,
     )
 
-    expect(await screen.findByRole('button', { name: 'Start setup' })).toBeInTheDocument()
-    expect(await screen.findByRole('dialog', { name: 'Add a subscription' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Add a subscription' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start setup' })).toBeDisabled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByText('Quick Export')).not.toBeInTheDocument()
     expect(api.dashboard.stats).toHaveBeenCalledTimes(1)
+  })
+
+  it('links stat cards to their corresponding pages and exposes quick shortcuts', async () => {
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    expect(await screen.findByRole('link', { name: /Sources/ })).toHaveAttribute('href', '/sources')
+    expect(screen.getByRole('link', { name: /Node Groups/ })).toHaveAttribute('href', '/collections')
+    expect(screen.getByRole('link', { name: /Routing Policy/ })).toHaveAttribute('href', '/groups')
+    expect(screen.getByRole('link', { name: /Rules/ })).toHaveAttribute('href', '/rules')
+    expect(screen.getByRole('button', { name: 'Refresh subscriptions' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add rule' })).toBeInTheDocument()
+  })
+
+  it('refreshes enabled non-manual subscriptions from the header shortcut', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.sources.list).mockResolvedValue([
+      {
+        id: 'src-1',
+        name: 'Primary',
+        type: 'url',
+        url: 'https://example.com/sub',
+        format: 'mihomo',
+        enabled: true,
+        nodeCount: 5,
+        tags: [],
+        groups: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'src-manual',
+        name: 'Manual',
+        type: 'manual',
+        format: 'raw',
+        enabled: true,
+        nodeCount: 1,
+        tags: [],
+        groups: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ])
+    vi.mocked(api.sources.refresh).mockResolvedValue({
+      sourceId: 'src-1',
+      success: true,
+      nodeCount: 5,
+      addedCount: 0,
+      updatedCount: 5,
+      removedCount: 0,
+    })
+
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Refresh subscriptions' }))
+
+    expect(api.sources.refresh).toHaveBeenCalledTimes(1)
+    expect(api.sources.refresh).toHaveBeenCalledWith('src-1')
+    expect(api.dashboard.stats).toHaveBeenCalledTimes(2)
   })
 })

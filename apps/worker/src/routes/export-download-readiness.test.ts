@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as yaml from 'js-yaml'
 import type { ExportData } from '../export-data'
-import type { AppSettings, ExportFormat } from '@uni-conf/types'
+import type { AppSettings } from '@uni-conf/types'
 import { EXPORT_CAPABILITY_PROFILE_REVISION } from '@uni-conf/shared'
 import { exportRouter } from './export'
 import { subscriptionRouter } from './subscription'
 import { buildExportData, getEnabledExportConfigByToken, getExportConfigById } from '../export-data'
 import { renderExportData } from '../generators/export-renderer'
 import { ensureDefaultExportConfig } from '../services/default-export-config'
-import { validateRenderedExport } from '../services/export-artifact-validation'
 import { getAppSettings } from '../services/app-settings'
 
 vi.mock('../export-data', () => ({
@@ -24,19 +23,8 @@ vi.mock('../generators/export-renderer', () => ({
   })),
 }))
 
-vi.mock('../services/export-artifact-validation', () => ({
-  validateRenderedExport: vi.fn((format: ExportFormat) => ({
-    format,
-    kind: format === 'singbox' ? 'json' : 'yaml',
-    valid: true,
-    issues: [],
-  })),
-  exportArtifactWarnings: vi.fn(() => []),
-}))
-
 vi.mock('../services/app-settings', () => ({
   getAppSettings: vi.fn(async () => ({
-    showCompatibilityWarnings: true,
     dnsRealIpDomains: [],
   })),
 }))
@@ -49,10 +37,6 @@ vi.mock('../services/default-export-config', () => ({
     format: 'mihomo',
     token: 'token',
     enabled: true,
-    includeCollectionIds: [],
-    includeGroupIds: [],
-    includeRuleIds: [],
-    includeRemoteSetIds: [],
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   })),
@@ -64,12 +48,10 @@ describe('export download readiness', () => {
     vi.clearAllMocks()
     vi.unstubAllGlobals()
     vi.mocked(getAppSettings).mockResolvedValue(makeAppSettings({
-      showCompatibilityWarnings: true, ruleSetConversionPolicy: 'compatible',
       dnsRealIpDomains: [],
     }))
     vi.mocked(ensureDefaultExportConfig).mockResolvedValue({
       id: 'default-mihomo', name: 'Default', format: 'mihomo', token: 'token', enabled: true,
-      includeCollectionIds: [], includeGroupIds: [], includeRuleIds: [], includeRemoteSetIds: [],
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     })
     vi.mocked(buildExportData).mockResolvedValue(makeExportData({ nodes: [] }))
@@ -79,10 +61,6 @@ describe('export download readiness', () => {
       format: 'mihomo',
       token: 'token',
       enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: [],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     })
@@ -198,7 +176,6 @@ describe('export download readiness', () => {
   it('blocks default authenticated preview and download while the public profile is paused', async () => {
     vi.mocked(ensureDefaultExportConfig).mockResolvedValue({
       id: 'default-config', name: 'Default', format: 'mihomo', token: 'token', enabled: false,
-      includeCollectionIds: [], includeGroupIds: [], includeRuleIds: [], includeRemoteSetIds: [],
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     })
 
@@ -320,80 +297,6 @@ describe('export download readiness', () => {
     expect(body.data.warnings).toEqual([])
   })
 
-  it('blocks partial authenticated and public conversions in strict completeness mode', async () => {
-    vi.mocked(getAppSettings).mockResolvedValue(makeAppSettings({
-      showCompatibilityWarnings: true, ruleSetConversionPolicy: 'strict',
-      dnsRealIpDomains: [],
-    }))
-    vi.mocked(buildExportData).mockResolvedValue(makeConvertibleExportData())
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      'payload:\n  - DOMAIN-SUFFIX,example.com\n  - SCRIPT,legacy\n'
-    )))
-
-    const download = await exportRouter.request('/download/singbox', {}, { DB: createMockDb() })
-    expect(download.status).toBe(409)
-    expect(download.headers.get('X-UniConf-Error-Code')).toBe('conversion_incomplete')
-    await expect(download.json()).resolves.toMatchObject({ code: 'conversion_incomplete', error: expect.stringContaining('严格完整模式') })
-
-    const subscription = await subscriptionRouter.request('/sub/token/singbox.json', {}, { DB: createMockDb() })
-    expect(subscription.status).toBe(409)
-    expect(subscription.headers.get('X-UniConf-Error-Code')).toBe('conversion_incomplete')
-    await expect(subscription.text()).resolves.toContain('严格完整模式')
-    expect(renderExportData).not.toHaveBeenCalled()
-  })
-
-  it('lets an export profile override the global conversion policy in both directions', async () => {
-    const strictProfile = {
-      id: 'strict-profile',
-      name: 'Strict',
-      format: 'singbox' as const,
-      token: 'token',
-      enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: [],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
-      ruleSetConversionPolicy: 'strict' as const,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    }
-    vi.mocked(getExportConfigById).mockResolvedValue(strictProfile)
-    vi.mocked(buildExportData).mockResolvedValue(makeConvertibleExportData())
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      'payload:\n  - DOMAIN-SUFFIX,example.com\n  - SCRIPT,legacy\n'
-    )))
-
-    const strictDownload = await exportRouter.request(
-      '/download/singbox?configId=strict-profile',
-      {},
-      { DB: createMockDb() },
-    )
-    expect(strictDownload.status).toBe(409)
-    expect(strictDownload.headers.get('X-UniConf-Error-Code')).toBe('conversion_incomplete')
-
-    vi.mocked(getAppSettings).mockResolvedValue(makeAppSettings({
-      showCompatibilityWarnings: true, ruleSetConversionPolicy: 'strict',
-      dnsRealIpDomains: [],
-    }))
-    vi.mocked(getEnabledExportConfigByToken).mockResolvedValue({
-      ...strictProfile,
-      id: 'compatible-profile',
-      ruleSetConversionPolicy: 'compatible',
-    })
-    vi.mocked(renderExportData).mockReturnValue({
-      content: '{"outbounds":[]}',
-      contentType: 'application/json; charset=utf-8',
-    })
-
-    const compatibleSubscription = await subscriptionRouter.request(
-      '/sub/token/singbox.json',
-      {},
-      { DB: createMockDb() },
-    )
-    expect(compatibleSubscription.status).toBe(200)
-    expect(compatibleSubscription.headers.get('X-UniConf-Error-Code')).toBeNull()
-  })
-
   it('renders quick downloads with the requested format while reusing the default export scope', async () => {
     vi.mocked(getAppSettings).mockResolvedValue(makeAppSettings({
       dnsRealIpDomains: ['*.example.com'],
@@ -439,14 +342,8 @@ describe('export download readiness', () => {
     )
   })
 
-  it('returns runtime artifact validation with authenticated previews', async () => {
+  it('returns readiness and capability profile with authenticated previews', async () => {
     vi.mocked(buildExportData).mockResolvedValue(makeExportData({ nodes: [renderableNode()] }))
-    vi.mocked(validateRenderedExport).mockReturnValue({
-      format: 'mihomo',
-      kind: 'yaml',
-      valid: true,
-      issues: [],
-    })
 
     const response = await exportRouter.request('/preview/mihomo', {}, { DB: createMockDb() })
 
@@ -460,7 +357,6 @@ describe('export download readiness', () => {
           revision: EXPORT_CAPABILITY_PROFILE_REVISION,
           format: 'mihomo',
         },
-        artifactValidation: { format: 'mihomo', kind: 'yaml', valid: true, issues: [] },
         readiness: { ready: true, blockingWarnings: [] },
       },
     })
@@ -554,10 +450,6 @@ describe('export download readiness', () => {
       format: 'singbox' as const,
       token: 'mobile-token',
       enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: [],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     }
@@ -618,67 +510,6 @@ describe('export download readiness', () => {
       version: 3,
       rules: [{ domain_suffix: ['example.com'] }],
     })
-  })
-
-  it('enforces strict completeness again at the token-scoped converted rule-set endpoint', async () => {
-    vi.mocked(getAppSettings).mockResolvedValue(makeAppSettings({
-      showCompatibilityWarnings: true, ruleSetConversionPolicy: 'strict',
-      dnsRealIpDomains: [],
-    }))
-    vi.mocked(buildExportData).mockResolvedValue(makeConvertibleExportData())
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      'payload:\n  - DOMAIN-SUFFIX,example.com\n  - SCRIPT,legacy-script\n',
-    )))
-
-    const response = await subscriptionRouter.request(
-      '/sub/token/rules/rules-1/singbox.json',
-      {},
-      { DB: createMockDb() },
-    )
-
-    expect(response.status).toBe(409)
-    expect(response.headers.get('Cache-Control')).toBe('no-cache, no-store, must-revalidate')
-    expect(response.headers.get('X-UniConf-Error-Code')).toBe('conversion_incomplete')
-    expect(response.headers.get('X-UniConf-Converted-Rules')).toBeNull()
-    await expect(response.text()).resolves.toContain('Strict completeness mode rejected 1 unconverted rule')
-  })
-
-  it('lets a compatible profile override global strict mode at the converted rule-set endpoint', async () => {
-    vi.mocked(getAppSettings).mockResolvedValue(makeAppSettings({
-      showCompatibilityWarnings: true, ruleSetConversionPolicy: 'strict',
-      dnsRealIpDomains: [],
-    }))
-    vi.mocked(getEnabledExportConfigByToken).mockResolvedValue({
-      id: 'compatible-profile',
-      name: 'Compatible',
-      format: 'singbox',
-      token: 'token',
-      enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: [],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
-      ruleSetConversionPolicy: 'compatible',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    })
-    vi.mocked(buildExportData).mockResolvedValue(makeConvertibleExportData())
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      'payload:\n  - DOMAIN-SUFFIX,example.com\n  - SCRIPT,legacy-script\n',
-    )))
-
-    const response = await subscriptionRouter.request(
-      '/sub/token/rules/rules-1/singbox.json',
-      {},
-      { DB: createMockDb() },
-    )
-
-    expect(response.status).toBe(200)
-    expect(response.headers.get('X-UniConf-Capability-Profile')).toBe(
-      `uni-conf-exporter/singbox@${EXPORT_CAPABILITY_PROFILE_REVISION}`,
-    )
-    expect(response.headers.get('X-UniConf-Converted-Rules')).toBe('1')
-    expect(response.headers.get('X-UniConf-Skipped-Rules')).toBe('1')
   })
 
   it('serves a token-scoped Quantumult X list converted from sing-box source rules', async () => {
@@ -940,36 +771,6 @@ describe('export download readiness', () => {
       expect.objectContaining({ dnsPolicy: undefined })
     )
   })
-
-  it('blocks admin downloads and public subscriptions when rendered structure is invalid', async () => {
-    vi.mocked(buildExportData).mockResolvedValue(makeExportData({ nodes: [renderableNode()] }))
-    vi.mocked(validateRenderedExport).mockReturnValue({
-      format: 'mihomo',
-      kind: 'yaml',
-      valid: false,
-      issues: [{
-        code: 'missing_section',
-        path: 'rules',
-        message: '缺少 rules 数组',
-        messageEn: 'Missing the rules array.',
-      }],
-    })
-
-    const adminResponse = await exportRouter.request('/download/mihomo', {}, { DB: createMockDb() })
-    const publicResponse = await subscriptionRouter.request('/sub/token/mihomo.yaml', {}, { DB: createMockDb() })
-
-    expect(adminResponse.status).toBe(500)
-    expect(adminResponse.headers.get('X-UniConf-Error-Code')).toBe('artifact_invalid')
-    await expect(adminResponse.json()).resolves.toMatchObject({
-      success: false,
-      code: 'artifact_invalid',
-      error: 'Generated export failed structural validation',
-      artifactValidation: { valid: false },
-    })
-    expect(publicResponse.status).toBe(500)
-    expect(publicResponse.headers.get('X-UniConf-Error-Code')).toBe('artifact_invalid')
-    await expect(publicResponse.text()).resolves.toContain('failed structural validation')
-  })
 })
 
 function renderableNode(): ExportData['nodes'][number] {
@@ -1032,8 +833,6 @@ function makeAppSettings(patch: Partial<AppSettings> = {}): AppSettings {
     routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
     exportNodeNamingMode: 'smart',
     dnsRealIpDomains: [],
-    showCompatibilityWarnings: true,
-    ruleSetConversionPolicy: 'compatible',
     enableAutoRefresh: true,
     autoRefreshInterval: 240,
     autoNodeGroupsEnabled: true,

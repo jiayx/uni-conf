@@ -5,6 +5,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react'
+import { Disclosure } from '@/components/ui/Disclosure/Disclosure'
 import styles from './FormFields.module.css'
 
 export interface SelectOption {
@@ -100,11 +101,6 @@ export function CheckboxField({ label, className = '', ...props }: CheckboxField
   )
 }
 
-export function FormError({ error, className = '' }: { error?: string | null; className?: string }) {
-  if (!error) return null
-  return <div className={`${styles.formError} ${className}`} role="alert">{error}</div>
-}
-
 export function AdvancedDetails({
   summary,
   children,
@@ -117,10 +113,9 @@ export function AdvancedDetails({
   className?: string
 }) {
   return (
-    <details className={`${styles.advanced} ${className}`} open={open}>
-      <summary>{summary}</summary>
-      <div className={styles.advancedBody}>{children}</div>
-    </details>
+    <Disclosure summary={summary} defaultOpen={Boolean(open)} className={className}>
+      {children}
+    </Disclosure>
   )
 }
 

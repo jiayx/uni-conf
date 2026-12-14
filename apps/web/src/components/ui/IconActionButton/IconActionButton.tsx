@@ -4,7 +4,7 @@ import { Button } from '../Button/Button'
 import styles from './IconActionButton.module.css'
 
 type Props = Omit<ComponentProps<typeof Button>, 'children' | 'icon' | 'variant' | 'size'> & {
-  action: 'edit' | 'delete' | 'copy' | 'copied' | 'refresh' | 'move_up' | 'move_down'
+  action: 'edit' | 'delete' | 'copy' | 'copied' | 'refresh' | 'move_up' | 'move_down' | 'move_top' | 'move_bottom'
 }
 
 export function IconActionButton({ action, className = '', title, 'aria-label': label, ...props }: Props) {
@@ -17,6 +17,10 @@ export function IconActionButton({ action, className = '', title, 'aria-label': 
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           {action === 'delete' ? (
             <path transform="translate(0 -0.5)" d="M4 7h16M9 7V4.75A.75.75 0 0 1 9.75 4h4.5a.75.75 0 0 1 .75.75V7M6 7l.8 12.1a2 2 0 0 0 2 1.9h6.4a2 2 0 0 0 2-1.9L18 7M10 11v6M14 11v6" />
+          ) : action === 'move_top' ? (
+            <path d="M5 4h14M12 20V8m-6 6 6-6 6 6" />
+          ) : action === 'move_bottom' ? (
+            <path d="M5 20h14M12 4v12m6-6-6 6-6-6" />
           ) : action === 'move_up' ? (
             <path d="M12 19V5m-7 7 7-7 7 7" />
           ) : action === 'move_down' ? (

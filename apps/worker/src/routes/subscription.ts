@@ -1,7 +1,6 @@
 import { Hono } from 'hono'
 import { html } from 'hono/html'
 import { buildExportData, getEnabledExportConfigByToken } from '../export-data'
-import { getAppSettings } from '../services/app-settings'
 import type { Env } from '../types'
 import {
   getExportFormatFromSubscriptionFilename,
@@ -19,7 +18,6 @@ import {
 import {
   buildExportDeliveryResponse,
   prepareExportDelivery,
-  resolveExportRuleSetConversionPolicy,
 } from '../services/export-delivery'
 import { DEFAULT_WORKSPACE_ID, defaultExportConfigId } from '../services/workspaces'
 
@@ -44,8 +42,6 @@ subscriptionRouter.get('/sub/:token/rules/:ruleSetId/:filename', async (c) => {
   const config = await getEnabledExportConfigByToken(c.env.DB, token)
   if (!config) return plainTextError('Subscription not found or disabled', 404, 'subscription_unavailable')
   const workspaceId = config.workspaceId ?? DEFAULT_WORKSPACE_ID
-  const settings = await getAppSettings(c.env.DB, workspaceId)
-  const conversionPolicy = resolveExportRuleSetConversionPolicy(config, settings.ruleSetConversionPolicy)
   const requestedExportFormat = c.req.query('for')
   const exportFormat =
     requestedExportFormat === undefined
@@ -71,13 +67,6 @@ subscriptionRouter.get('/sub/:token/rules/:ruleSetId/:filename', async (c) => {
 
   try {
     const result = await getConvertedRemoteRuleSet(conversion.source, target, { kv: c.env.KV })
-    if (conversionPolicy === 'strict' && result.skippedRuleCount > 0) {
-      return plainTextError(
-        `Strict completeness mode rejected ${result.skippedRuleCount} unconverted rule${result.skippedRuleCount === 1 ? '' : 's'}`,
-        409,
-        'conversion_incomplete',
-      )
-    }
     return new Response(result.content, {
       headers: {
         'Content-Type': result.contentType,
@@ -169,10 +158,7 @@ subscriptionRouter.get('/sub/:token/:filename?', async (c) => {
     if (delivery.code === 'export_format_invalid') {
       return plainTextError(`Unknown format: ${filename}`, 400, 'subscription_format_invalid')
     }
-    const message = delivery.code === 'artifact_invalid'
-      ? 'Generated subscription failed structural validation'
-      : delivery.message
-    return plainTextError(message, delivery.status, delivery.code, subscriptionUserInfoHeaders(delivery.sources))
+    return plainTextError(delivery.message, delivery.status, delivery.code, subscriptionUserInfoHeaders(delivery.sources))
   }
 
   return buildExportDeliveryResponse(

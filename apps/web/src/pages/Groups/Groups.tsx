@@ -1,6 +1,7 @@
 import { EnabledSwitch } from '@/components/ui/EnabledSwitch/EnabledSwitch'
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
 import { Button } from '@/components/ui/Button/Button'
@@ -10,6 +11,8 @@ import { FormModal } from '@/components/ui/Modal/Modal'
 import { Input } from '@/components/ui/Input/Input'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { ListSkeleton } from '@/components/ui/Skeleton/Skeleton'
 import { CheckboxField, formFieldStyles, SelectField } from '@/components/ui/FormFields/FormFields'
 import { PlusIcon } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
@@ -20,16 +23,12 @@ import { useRequestedEdit } from '@/core/navigation/use-requested-edit'
 import { api } from '@/lib/api'
 import { useGroupsStore } from '@/store/groups.store'
 import { useSettingsStore } from '@/store/settings.store'
+import { toast } from '@/store/toast.store'
 import {
   ALL_ROUTING_POLICY_SCENARIO_IDS,
   DEFAULT_HEALTH_CHECK,
   DEFAULT_ROUTING_POLICY_SCENARIOS,
-  GLOBAL_NODE_OUTLET_GROUP_IDS,
-  GLOBAL_NODE_OUTLET_GROUP_NAMES,
   ROUTING_POLICY_SCENARIOS,
-  RULE_TARGET_FOUNDATION_GROUP_IDS,
-  RULE_TARGET_FOUNDATION_GROUP_NAMES,
-  isWorkspaceEntityId,
 } from '@uni-conf/shared'
 import type {
   AppSettingsPatch,
@@ -61,15 +60,6 @@ const GROUP_TYPE_KEYS: Record<string, string> = {
   direct: 'groups.type_direct',
   reject: 'groups.type_reject',
 }
-const FOUNDATION_GROUP_DESC_KEYS: ReadonlyArray<readonly [string, string]> = [
-  ['builtin-proxy', 'groups.foundation_proxy_desc'],
-  ['builtin-direct', 'groups.foundation_direct_desc'],
-  ['builtin-reject', 'groups.foundation_reject_desc'],
-  ['builtin-all-nodes', 'groups.foundation_all_nodes_desc'],
-  ['builtin-node-select', 'groups.foundation_node_select_desc'],
-  ['builtin-auto-select', 'groups.foundation_auto_select_desc'],
-  ['builtin-fallback-select', 'groups.foundation_fallback_desc'],
-]
 
 function createEmptyForm(order = 0): GroupForm {
   return {
@@ -96,69 +86,55 @@ export function Groups() {
   const modal = useFormModal<GroupForm, ProxyGroup>(createEmptyForm)
   const rowAction = useRowAction()
   const [reordering, setReordering] = useState(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [activeScenarios, setActiveScenarios] = useState<RoutingPolicyScenarioId[]>([...DEFAULT_ROUTING_POLICY_SCENARIOS])
   const [unmatchedTrafficPolicy, setUnmatchedTrafficPolicy] = useState<UnmatchedTrafficPolicy>('proxy')
-  const [ruleSets, setRuleSets] = useState<RemoteRuleSet[]>([])
   const [outletPreferences, setOutletPreferences] = useState<Record<string, string>>({})
+  const [remoteRuleSets, setRemoteRuleSets] = useState<RemoteRuleSet[]>([])
   const [savingTemplate, setSavingTemplate] = useState(false)
   const [savingPreferenceId, setSavingPreferenceId] = useState<string | null>(null)
 
+  const loadRuleSets = useCallback(() => {
+    void api.remoteRuleSets.list()
+      .then(sets => setRemoteRuleSets(sets))
+      .catch(() => {})
+  }, [])
+
   useEffect(() => {
     void fetchGroups()
+    loadRuleSets()
     void api.settings.get()
       .then(settings => {
+        applySettings(settings)
         setActiveScenarios(settings.routingPolicyScenarios)
         setUnmatchedTrafficPolicy(settings.unmatchedTrafficPolicy)
         setOutletPreferences(settings.routingOutletPreferences ?? {})
+        setSettingsLoaded(true)
       })
-      .catch(rowAction.setError)
-    void api.remoteRuleSets.list().then(setRuleSets).catch(rowAction.setError)
-  }, [fetchGroups, rowAction.setError])
+      .catch(error => {
+        toast.error(error)
+        setSettingsLoaded(true)
+      })
+  }, [applySettings, fetchGroups, loadRuleSets])
+
+  useEffect(() => {
+    if (loadError != null && groups.length > 0) toast.error(loadError)
+  }, [loadError, groups.length])
 
   const groupById = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups])
-  const groupByName = useMemo(() => new Map(groups.map(g => [g.name, g])), [groups])
   const visibleGroups = useMemo(() => groups.filter(isVisibleBusinessRoutingGroup), [groups])
   const customRoutingGroups = useMemo(() => visibleGroups.filter(isCustomBusinessRoutingGroup), [visibleGroups])
-  const foundationSections = useMemo(
-    () => [
-      {
-        title: t('groups.foundation_rule_targets'),
-        description: t('groups.foundation_rule_targets_desc'),
-        groups: RULE_TARGET_FOUNDATION_GROUP_IDS.map(id => groupById.get(id)).filter((g): g is ProxyGroup => Boolean(g)),
-      },
-      {
-        title: t('groups.global_node_outlets'),
-        description: t('groups.global_node_outlets_desc'),
-        groups: GLOBAL_NODE_OUTLET_GROUP_IDS.map(id => groupById.get(id)).filter((g): g is ProxyGroup => Boolean(g)),
-      },
-    ].filter(section => section.groups.length > 0),
-    [groupById, t],
-  )
+  const editableGroups = useMemo(() => groups.filter(group => !group.isBuiltin), [groups])
   const activeScenarioIds = useMemo(() => new Set(activeScenarios), [activeScenarios])
-  const activeBusinessGroupNames = useMemo(
-    () => Array.from(new Set(
-      ROUTING_POLICY_SCENARIOS.filter(s => activeScenarioIds.has(s.id)).flatMap(s => s.groupNames),
-    )),
-    [activeScenarioIds],
-  )
-  const scenarioGroups = useMemo(
-    () => activeBusinessGroupNames.map(name => ({ name, group: groupByName.get(name) })),
-    [activeBusinessGroupNames, groupByName],
-  )
-  const effectivePolicyRows = useMemo(() => {
-    const enabledGroupIds = new Set(groups.filter(g => g.enabled).map(g => g.id))
-    const effectiveSets = ruleSets.filter(set => set.enabled && enabledGroupIds.has(set.targetGroupId))
-    const targets = [
-      ...RULE_TARGET_FOUNDATION_GROUP_IDS.map(id => groupById.get(id)),
-      ...activeBusinessGroupNames.map(name => groupByName.get(name)),
-    ].filter((g): g is ProxyGroup => Boolean(g))
-    return targets
-      .map(group => ({
-        name: group.name,
-        ruleSets: effectiveSets.filter(set => set.targetGroupId === group.id).map(set => set.name),
-      }))
-      .filter(row => row.ruleSets.length > 0)
-  }, [activeBusinessGroupNames, groupById, groupByName, groups, ruleSets])
+  const ruleSetCountByGroupId = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const set of remoteRuleSets) {
+      const targetId = set.targetOverrideGroupId || set.targetGroupId
+      if (!targetId) continue
+      counts.set(targetId, (counts.get(targetId) ?? 0) + 1)
+    }
+    return counts
+  }, [remoteRuleSets])
 
   const { openEdit: openModalEdit } = modal
   const openEdit = useCallback((group: ProxyGroup) => {
@@ -178,18 +154,20 @@ export function Groups() {
     })
   }, [openModalEdit])
 
-  useRequestedEdit(groups.filter(group => !group.isBuiltin), openEdit)
+  useRequestedEdit(editableGroups, openEdit, undefined, loading)
 
   const handleSave = async () => {
+    const isSelect = modal.form.type === 'select'
     const payload: GroupForm = {
       ...modal.form,
       name: modal.form.name.trim(),
       collectionIds: [],
       groupIds: [],
       builtins: [],
-      testUrl: modal.form.testUrl?.trim() || undefined,
-      interval: Number(modal.form.interval) || DEFAULT_HEALTH_CHECK.interval,
-      tolerance: Number(modal.form.tolerance) || DEFAULT_HEALTH_CHECK.tolerance,
+      testUrl: isSelect ? undefined : modal.form.testUrl?.trim() || undefined,
+      interval: isSelect ? undefined : Number(modal.form.interval) || DEFAULT_HEALTH_CHECK.interval,
+      tolerance: isSelect ? undefined : Number(modal.form.tolerance) || DEFAULT_HEALTH_CHECK.tolerance,
+      lazy: isSelect ? undefined : modal.form.lazy,
     }
     if (!payload.name) {
       modal.setError(t('groups.name_required'))
@@ -220,17 +198,18 @@ export function Groups() {
   }
 
   const updateRoutingSettings = async (patch: AppSettingsPatch) => {
+    if (!settingsLoaded || savingTemplate) return
     setSavingTemplate(true)
-    rowAction.setError(null)
     try {
       const updated = await api.settings.update(patch)
       applySettings(updated)
       setActiveScenarios(updated.routingPolicyScenarios)
       setUnmatchedTrafficPolicy(updated.unmatchedTrafficPolicy)
       setOutletPreferences(updated.routingOutletPreferences ?? {})
-      await Promise.all([fetchGroups(), api.remoteRuleSets.list().then(setRuleSets)])
+      await fetchGroups()
+      loadRuleSets()
     } catch (error) {
-      rowAction.setError(error)
+      toast.error(error)
     } finally {
       setSavingTemplate(false)
     }
@@ -244,18 +223,19 @@ export function Groups() {
   }
 
   const handleOutletPreference = async (group: ProxyGroup, preferredOutletRef: string) => {
+    if (!settingsLoaded || savingPreferenceId !== null || savingTemplate) return
     const nextPreferences = { ...outletPreferences }
     if (preferredOutletRef) nextPreferences[group.id] = preferredOutletRef
     else delete nextPreferences[group.id]
     setSavingPreferenceId(group.id)
-    rowAction.setError(null)
     try {
       const updated = await api.settings.update({ routingOutletPreferences: nextPreferences })
       applySettings(updated)
       setOutletPreferences(updated.routingOutletPreferences ?? {})
       await fetchGroups()
+      loadRuleSets()
     } catch (error) {
-      rowAction.setError(error)
+      toast.error(error)
     } finally {
       setSavingPreferenceId(null)
     }
@@ -272,11 +252,10 @@ export function Groups() {
     const customIds = new Set(customRoutingGroups.map(group => group.id))
     const ordered = groups.map(group => (customIds.has(group.id) ? orderedCustom.shift()! : group))
     setReordering(true)
-    rowAction.setError(null)
     try {
       await reorderGroups(ordered.map(group => group.id))
     } catch (error) {
-      rowAction.setError(error)
+      toast.error(error)
     } finally {
       setReordering(false)
     }
@@ -285,6 +264,7 @@ export function Groups() {
   const typeLabel = (type: string) => (GROUP_TYPE_KEYS[type] ? t(GROUP_TYPE_KEYS[type]) : type)
   const getGroupName = (id: string | undefined) => (id ? (groupById.get(id)?.name ?? id) : 'N/A')
   const getOutletRef = (id: string) => groupById.get(id)?.outletRef ?? `group:${id}`
+  const controlsDisabled = !settingsLoaded || savingTemplate
 
   const scenarioShortcuts: Array<{ labelKey: string; active: boolean; ids: RoutingPolicyScenarioId[] }> = [
     { labelKey: 'groups.shortcut_basic', active: activeScenarios.length === 0, ids: [] },
@@ -301,51 +281,34 @@ export function Groups() {
     },
   ]
 
-  const summaryBadgeRows = [
-    { labelKey: 'groups.fixed_rule_foundation', items: RULE_TARGET_FOUNDATION_GROUP_NAMES.map(name => ({ name, active: false })) },
-    { labelKey: 'groups.fixed_node_outlets', items: GLOBAL_NODE_OUTLET_GROUP_NAMES.map(name => ({ name, active: false })) },
-    {
-      labelKey: 'groups.current_business_groups',
-      items: scenarioGroups.length === 0
-        ? [{ name: t('groups.no_extra_business_groups'), active: false }]
-        : scenarioGroups.map(item => ({ name: item.name, active: Boolean(item.group?.enabled) })),
-    },
-  ]
-
   const openCreateModal = () => modal.openCreate(createEmptyForm(visibleGroups.length))
 
   return (
     <div className={pageStyles.page}>
       <PageHeader
         title={t('groups.title')}
-        description={t('groups.description')}
         actions={<Button onClick={openCreateModal} icon={<PlusIcon />}>{t('groups.new')}</Button>}
       />
-      {loadError != null && <ErrorNotice error={loadError} />}
-      {rowAction.error != null && <ErrorNotice error={rowAction.error} />}
 
-      <section className={styles.templatePanel}>
-        <div className={styles.templateHeader}>
-          <div>
-            <div className={styles.templateTitle}>{t('groups.base_policy_title')}</div>
-            <div className={styles.templateMeta}>{t('groups.base_policy_meta')}</div>
-          </div>
+      <section className={styles.basePolicyBar}>
+        <div className={styles.basePolicyCopy}>
+          <div className={styles.templateTitle}>{t('groups.base_policy_title')}</div>
+          <div className={styles.templateMeta}>{t(`groups.base_policy_${unmatchedTrafficPolicy}_desc`)}</div>
         </div>
-        <div className={styles.basePolicyGrid}>
+        <div className={styles.basePolicyToggle} role="group" aria-label={t('groups.base_policy_title')}>
           {(['proxy', 'direct'] as const).map(policy => (
             <button
               key={policy}
               type="button"
-              className={`${styles.templateItem} ${unmatchedTrafficPolicy === policy ? styles.templateItemActive : ''}`}
+              className={`${styles.basePolicyOption} ${unmatchedTrafficPolicy === policy ? styles.basePolicyOptionActive : ''}`}
               aria-pressed={unmatchedTrafficPolicy === policy}
-              onClick={() => void updateRoutingSettings({ unmatchedTrafficPolicy: policy })}
-              disabled={savingTemplate}
+              onClick={() => {
+                if (policy === unmatchedTrafficPolicy) return
+                void updateRoutingSettings({ unmatchedTrafficPolicy: policy })
+              }}
+              disabled={controlsDisabled}
             >
-              <div className={styles.templateItemTop}>
-                <span className={styles.templateName}>{t(`groups.base_policy_${policy}_name`)}</span>
-                {unmatchedTrafficPolicy === policy && <Badge variant="success">{t('common.current')}</Badge>}
-              </div>
-              <div className={styles.templateDesc}>{t(`groups.base_policy_${policy}_desc`)}</div>
+              {t(`groups.base_policy_${policy}_name`)}
             </button>
           ))}
         </div>
@@ -363,8 +326,11 @@ export function Groups() {
                 key={shortcut.labelKey}
                 type="button"
                 className={shortcut.active ? styles.scenarioShortcutActive : ''}
-                onClick={() => void updateRoutingSettings({ routingPolicyScenarios: shortcut.ids })}
-                disabled={savingTemplate}
+                onClick={() => {
+                  if (shortcut.active) return
+                  void updateRoutingSettings({ routingPolicyScenarios: shortcut.ids })
+                }}
+                disabled={controlsDisabled}
               >
                 {t(shortcut.labelKey)}
               </button>
@@ -382,7 +348,7 @@ export function Groups() {
                 className={`${styles.templateItem} ${active ? styles.templateItemActive : ''}`}
                 aria-pressed={active}
                 onClick={() => toggleScenario(scenario.id)}
-                disabled={savingTemplate}
+                disabled={controlsDisabled}
               >
                 <div className={styles.templateItemTop}>
                   <span className={styles.templateName}>{t(`groups.scenario_${keySlug}_name`)}</span>
@@ -398,88 +364,41 @@ export function Groups() {
             )
           })}
         </div>
-        {summaryBadgeRows.map(row => (
-          <div key={row.labelKey} className={styles.activeTemplateGroups}>
-            <span className={styles.activeTemplateLabel}>{t(row.labelKey)}</span>
-            {row.items.map(item => (
-              <Badge key={item.name} variant={item.active ? 'purple' : 'default'}>{item.name}</Badge>
-            ))}
-          </div>
-        ))}
       </section>
 
-      <section className={styles.effectivePanel}>
-        <div>
-          <div className={styles.templateTitle}>{t('groups.effective_policy_title')}</div>
-          <div className={styles.templateMeta}>{t('groups.effective_policy_meta')}</div>
-        </div>
-        <div className={styles.effectiveRows}>
-          {effectivePolicyRows.map(row => (
-            <details key={row.name} className={styles.effectiveRow}>
-              <summary>
-                <strong>{row.name}</strong>
-                <span>{t('groups.effective_rule_set_count', { count: row.ruleSets.length })}</span>
-              </summary>
-              <div className={styles.effectiveRuleSets}>{row.ruleSets.join(' / ')}</div>
-            </details>
-          ))}
-          <div className={styles.effectiveRowStatic}>
-            <strong>{t('groups.unmatched_traffic')}</strong>
-            <span>→ {unmatchedTrafficPolicy === 'proxy' ? 'PROXY' : 'DIRECT'}</span>
-          </div>
-        </div>
-      </section>
+      <div className={styles.sectionToolbar}>
+        <div className={styles.templateTitle}>{t('groups.business_groups')}</div>
+      </div>
 
-      {foundationSections.length > 0 && (
-        <details className={styles.foundationPanel}>
-          <summary className={styles.foundationHeader}>
-            <div>
-              <div className={styles.foundationTitle}>{t('groups.foundation_title')}</div>
-              <div className={styles.foundationMeta}>{t('groups.foundation_meta')}</div>
-            </div>
-            <span className={styles.foundationExpandHint}>{t('groups.foundation_expand_hint')}</span>
-          </summary>
-          <div className={styles.foundationBody}>
-            {foundationSections.map(section => (
-              <div key={section.title} className={styles.foundationSection}>
-                <div className={styles.foundationSectionHeader}>
-                  <div className={styles.foundationSectionTitle}>{section.title}</div>
-                  <div className={styles.foundationSectionDesc}>{section.description}</div>
-                </div>
-                <div className={styles.foundationGrid}>
-                  {section.groups.map(group => (
-                    <div key={group.id} className={styles.foundationItem}>
-                      <div className={styles.foundationItemTop}>
-                        <span className={styles.foundationName}>{group.name}</span>
-                        <Badge variant={GROUP_TYPE_COLORS[group.type] ?? 'default'}>{typeLabel(group.type)}</Badge>
-                      </div>
-                      <div className={styles.foundationSummary}>{describeFoundationGroup(group, t)}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-
-      {loading && visibleGroups.length === 0 ? (
-        <div className={pageStyles.loading}>{t('common.loading')}</div>
+      {loading && groups.length === 0 ? (
+        <ListSkeleton count={4} />
+      ) : loadError != null && groups.length === 0 ? (
+        <LoadErrorState error={loadError} onRetry={() => void fetchGroups()} />
       ) : (
         <div className={styles.list} role={visibleGroups.length > 0 ? 'list' : undefined}>
           {visibleGroups.map(group => {
             const customIndex = customRoutingGroups.findIndex(item => item.id === group.id)
-            const rowBusy = rowAction.busyId === `toggle:${group.id}` || rowAction.busyId === `delete:${group.id}`
+            const toggling = rowAction.isBusy(`toggle:${group.id}`)
+            const deleting = rowAction.isBusy(`delete:${group.id}`)
+            const rowBusy = toggling || deleting
+            const ruleSetCount = ruleSetCountByGroupId.get(group.id) ?? 0
             return (
               <Card key={group.id} className={styles.groupCard} role="listitem">
                 <div className={styles.cardMain}>
                   <div className={styles.cardTop}>
                     <div className={styles.groupName}>{group.name}</div>
+                    {ruleSetCount > 0 && (
+                      <Link
+                        className={styles.ruleSetLink}
+                        to={`/rules?tab=sets&group=${encodeURIComponent(group.id)}`}
+                      >
+                        {t('groups.effective_rule_set_count', { count: ruleSetCount })}
+                      </Link>
+                    )}
                   </div>
                   <div className={styles.groupMeta}>
                     <Badge variant={GROUP_TYPE_COLORS[group.type] ?? 'default'}>{typeLabel(group.type)}</Badge>
                     {group.isBuiltin && <Badge variant="default">{t('groups.builtin_label')}</Badge>}
-                    <Badge variant="purple">{t('groups.auto_outlet_candidates')}</Badge>
                     {group.groupIds.length > 0 && (
                       <label className={styles.preferenceInline}>
                         <span>{t('groups.default_outlet')}</span>
@@ -487,7 +406,7 @@ export function Groups() {
                           className={styles.preferenceSelect}
                           value={outletPreferences[group.id] ?? ''}
                           onChange={event => void handleOutletPreference(group, event.target.value)}
-                          disabled={savingPreferenceId === group.id}
+                          disabled={!settingsLoaded || savingPreferenceId !== null || savingTemplate}
                         >
                           <option value="">{t('groups.system_recommended', { outlet: getGroupName(group.groupIds[0]) })}</option>
                           {group.groupIds.map(id => (
@@ -513,14 +432,14 @@ export function Groups() {
                       <EnabledSwitch
                         checked={group.enabled}
                         aria-label={group.name}
-                        loading={rowAction.busyId === `toggle:${group.id}`}
+                        loading={toggling}
                         disabled={rowBusy}
                         onClick={() => void rowAction.run(`toggle:${group.id}`, () => updateGroup(group.id, { enabled: !group.enabled }))}
                       />
                       <IconActionButton action="edit" disabled={rowBusy} onClick={() => openEdit(group)} />
                       <IconActionButton
                         action="delete"
-                        loading={rowAction.busyId === `delete:${group.id}`}
+                        loading={deleting}
                         disabled={rowBusy}
                         aria-label={t('groups.delete_group', { name: group.name })}
                         onClick={() => void handleDelete(group)}
@@ -548,7 +467,7 @@ export function Groups() {
         title={modal.editing ? t('common.edit') : t('groups.new')}
         size="lg"
       >
-        {modal.error != null && <ErrorNotice error={modal.error} className={formFieldStyles.formError} />}
+        {modal.error != null && <ErrorNotice error={modal.error} />}
         <div className={styles.formGrid}>
           <Input label={t('common.name')} value={modal.form.name} onChange={e => modal.setField('name', e.target.value)} placeholder="My Proxy Group" />
           <SelectField
@@ -558,26 +477,24 @@ export function Groups() {
             onChange={e => modal.setField('type', e.target.value as GroupType)}
             options={USER_GROUP_TYPES.map(type => ({ value: type, label: typeLabel(type) }))}
           />
-          <Input label={t('groups.test_url')} value={modal.form.testUrl ?? ''} onChange={e => modal.setField('testUrl', e.target.value)} />
-          <Input label={t('groups.interval')} type="number" min="1" value={modal.form.interval ?? DEFAULT_HEALTH_CHECK.interval} onChange={e => modal.setField('interval', Number(e.target.value))} />
-          <Input label={t('groups.tolerance')} type="number" min="0" value={modal.form.tolerance ?? DEFAULT_HEALTH_CHECK.tolerance} onChange={e => modal.setField('tolerance', Number(e.target.value))} />
+          {modal.form.type !== 'select' && (
+            <>
+              <Input label={t('groups.test_url')} value={modal.form.testUrl ?? ''} onChange={e => modal.setField('testUrl', e.target.value)} />
+              <Input label={t('groups.interval')} type="number" min="1" value={modal.form.interval ?? DEFAULT_HEALTH_CHECK.interval} onChange={e => modal.setField('interval', Number(e.target.value))} />
+              <Input label={t('groups.tolerance')} type="number" min="0" value={modal.form.tolerance ?? DEFAULT_HEALTH_CHECK.tolerance} onChange={e => modal.setField('tolerance', Number(e.target.value))} />
+            </>
+          )}
         </div>
 
         <div className={styles.toggleGrid}>
           <CheckboxField label={t('common.enabled')} checked={modal.form.enabled} onChange={e => modal.setField('enabled', e.target.checked)} />
-          <CheckboxField label={t('groups.lazy')} checked={modal.form.lazy ?? DEFAULT_HEALTH_CHECK.lazy} onChange={e => modal.setField('lazy', e.target.checked)} />
+          {modal.form.type !== 'select' && (
+            <CheckboxField label={t('groups.lazy')} checked={modal.form.lazy ?? DEFAULT_HEALTH_CHECK.lazy} onChange={e => modal.setField('lazy', e.target.checked)} />
+          )}
         </div>
 
-        <div className={styles.autoMembersInfo}>
-          <div className={styles.autoMembersTitle}>{t('groups.auto_members_title')}</div>
-          <div className={styles.autoMembersText}>{t('groups.auto_members_text')}</div>
-        </div>
+        <p className={formFieldStyles.helperText}>{t('groups.auto_members_text')}</p>
       </FormModal>
     </div>
   )
-}
-
-function describeFoundationGroup(group: ProxyGroup, t: (key: string) => string): string {
-  const match = FOUNDATION_GROUP_DESC_KEYS.find(([id]) => isWorkspaceEntityId(group.id, id))
-  return t(match?.[1] ?? 'groups.foundation_default_desc')
 }

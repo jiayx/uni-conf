@@ -26,8 +26,6 @@ describe('settings route helpers', () => {
       autoNodeGroupTypes: ['url-test', 'fallback'],
       autoNodeGroupKeys: ['country:US:url-test', 'tag:streaming:fallback'],
       autoNodeGroupIncludeFlag: false,
-      showCompatibilityWarnings: true,
-      ruleSetConversionPolicy: 'strict',
       enableAutoRefresh: true,
       autoRefreshInterval: 1440,
     })).toBeNull()
@@ -59,9 +57,7 @@ describe('settings route helpers', () => {
     expect(validateSettingsPatch({ autoNodeGroupsEnabled: 'true' as never })).toBe('invalid auto node groups enabled')
     expect(validateSettingsPatch({ autoNodeGroupIncludeFlag: 'true' as never })).toBe('invalid auto node group include flag')
     expect(validateSettingsPatch({ defaultExportToken: 'token-1' })).toBe('unknown settings field: defaultExportToken')
-    expect(validateSettingsPatch({ showCompatibilityWarnings: 1 as never })).toBe('invalid compatibility warnings setting')
     expect(validateSettingsPatch({ enableAutoRefresh: 1 as never })).toBe('invalid auto refresh setting')
-    expect(validateSettingsPatch({ ruleSetConversionPolicy: 'best-effort' as never })).toBe('invalid rule set conversion policy')
   })
 
   it('rejects invalid auto refresh intervals', () => {
@@ -118,7 +114,7 @@ describe('settings route helpers', () => {
       routingOutletPreferences: { 'builtin-ai': 'group:AI' },
       autoNodeGroupTypes: ['select', 'fallback'],
       autoNodeGroupKeys: null,
-      showCompatibilityWarnings: false,
+      enableAutoRefresh: false,
     }, '2026-07-24T00:00:00.000Z')
 
     expect(update.values).toEqual([

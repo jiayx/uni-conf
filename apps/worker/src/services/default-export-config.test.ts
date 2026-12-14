@@ -25,7 +25,7 @@ describe('default export config', () => {
     expect(config.id).toBe(DEFAULT_EXPORT_CONFIG_ID);
     expect(config.name).toBe(DEFAULT_EXPORT_CONFIG_NAME);
     expect(config.format).toBe('mihomo');
-    expect(config.includeCollectionIds).toEqual([]);
+    expect(config.enabled).toBe(true);
     expect(state.settings.default_export_token).toBe(config.token);
     expect(state.exportConfigs).toHaveLength(1);
   });

@@ -6,17 +6,14 @@ import { getAppSettings } from '../services/app-settings'
 import { ensureDefaultExportConfig, generateExportToken } from '../services/default-export-config'
 import { ensureZeroSetupDefaults } from '../services/zero-setup'
 import { findBlockingExportWarning, resolveExportWarnings } from '../services/export-validation'
-import { exportArtifactWarnings, validateRenderedExport } from '../services/export-artifact-validation'
 import type { Env } from '../types'
-import type { CompatibilityWarning, ExportConfig, ExportFormat, ExportResult } from '@uni-conf/types'
-import { preflightRuleSetConversions } from '../services/rule-set-conversion'
+import type { ExportConfig, ExportFormat, ExportResult } from '@uni-conf/types'
 import {
   buildExportDeliveryResponse,
   buildExportRenderOptions,
   prepareExportDelivery,
-  resolveExportRuleSetConversionPolicy,
 } from '../services/export-delivery'
-import { normalizeIdList, validateOptionalBooleanFields } from '../services/request-validation'
+import { validateOptionalBooleanFields } from '../services/request-validation'
 import { getExportCapabilityProfile, isExportFormat } from '@uni-conf/shared'
 import { defaultExportConfigId, requestWorkspaceId } from '../services/workspaces'
 
@@ -49,15 +46,15 @@ exportRouter.post('/configs', async (c) => {
   if (body.format !== undefined && !isExportFormat(body.format)) {
     return c.json({ success: false, error: 'invalid export format' }, 400)
   }
-  const selection = validateExportConfigSelection(body)
-  if (!selection.valid) return c.json({ success: false, error: selection.error }, 400)
+  const validation = validateExportConfigWrite(body)
+  if (!validation.valid) return c.json({ success: false, error: validation.error }, 400)
 
   const id = newId()
   const ts = now()
   const workspaceId = requestWorkspaceId(c)
   await c.env.DB.prepare(
     `INSERT INTO export_configs (id, name, format, token, enabled, include_collection_ids, include_group_ids, include_rule_ids, include_remote_set_ids, rule_set_conversion_policy, created_at, updated_at, workspace_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', '[]', NULL, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -65,11 +62,6 @@ exportRouter.post('/configs', async (c) => {
       body.format ?? 'mihomo',
       generateExportToken(),
       body.enabled !== false ? 1 : 0,
-      JSON.stringify(selection.includeCollectionIds),
-      JSON.stringify(selection.includeGroupIds),
-      JSON.stringify(selection.includeRuleIds),
-      JSON.stringify(selection.includeRemoteSetIds),
-      selection.ruleSetConversionPolicy ?? null,
       ts,
       ts,
       workspaceId,
@@ -120,18 +112,13 @@ exportRouter.put('/configs/:id', async (c) => {
   if (body.format !== undefined && !isExportFormat(body.format)) {
     return c.json({ success: false, error: 'invalid export format' }, 400)
   }
-  const selection = validateExportConfigSelection(body)
-  if (!selection.valid) return c.json({ success: false, error: selection.error }, 400)
+  const validation = validateExportConfigWrite(body)
+  if (!validation.valid) return c.json({ success: false, error: validation.error }, 400)
 
   const updates: Array<[string, unknown]> = [
     ...(body.name !== undefined ? [['name', resolveExportConfigUpdateName(body.name, body.format, existing.format as ExportConfig['format'])] as [string, unknown]] : []),
     ...(body.format !== undefined ? [['format', body.format] as [string, unknown]] : []),
     ...(body.enabled !== undefined ? [['enabled', body.enabled ? 1 : 0] as [string, unknown]] : []),
-    ...(body.includeCollectionIds !== undefined ? [['include_collection_ids', JSON.stringify(selection.includeCollectionIds)] as [string, unknown]] : []),
-    ...(body.includeGroupIds !== undefined ? [['include_group_ids', JSON.stringify(selection.includeGroupIds)] as [string, unknown]] : []),
-    ...(body.includeRuleIds !== undefined ? [['include_rule_ids', JSON.stringify(selection.includeRuleIds)] as [string, unknown]] : []),
-    ...(body.includeRemoteSetIds !== undefined ? [['include_remote_set_ids', JSON.stringify(selection.includeRemoteSetIds)] as [string, unknown]] : []),
-    ...(body.ruleSetConversionPolicy !== undefined ? [['rule_set_conversion_policy', selection.ruleSetConversionPolicy ?? null] as [string, unknown]] : []),
   ]
   if (updates.length === 0) return c.json({ success: false, error: 'No fields to update' }, 400)
 
@@ -196,33 +183,22 @@ async function inspectExport(
   const workspaceId = requestWorkspaceId(c)
   const settings = await getAppSettings(c.env.DB, workspaceId)
   const exportData = await buildExportData(c.env.DB, config, format, workspaceId)
-  const conversionPreflight = await preflightRuleSetConversions(exportData, format, {
-    kv: c.env.KV,
-    policy: resolveExportRuleSetConversionPolicy(config, settings.ruleSetConversionPolicy),
-  })
   const rendered = renderExportData(
     exportData,
     format,
     await buildExportRenderOptions(c.req.url, config.token, format, settings, c.env.KV),
   )
   if (!rendered) return null
-  const warnings = resolveExportWarnings(exportData, format, {
-    showCompatibilityWarnings: settings.showCompatibilityWarnings,
-  })
-  const artifactValidation = validateRenderedExport(format, rendered.content)
-  const artifactWarnings = exportArtifactWarnings(artifactValidation)
-  const graphBlockingWarning = findBlockingExportWarning(exportData, format)
-  const blockingWarnings = [graphBlockingWarning, ...conversionPreflight.blockingWarnings, ...artifactWarnings].filter(
-    (warning): warning is CompatibilityWarning => warning !== null,
-  )
+  const warnings = resolveExportWarnings(exportData, format)
+  const blockingWarning = findBlockingExportWarning(exportData, format)
+  const blockingWarnings = blockingWarning ? [blockingWarning] : []
 
   return {
     ...rendered,
     format,
     capabilityProfile: getExportCapabilityProfile(format),
-    artifactValidation,
     readiness: { ready: blockingWarnings.length === 0, blockingWarnings },
-    warnings: [...warnings, ...conversionPreflight.warnings, ...artifactWarnings],
+    warnings,
   }
 }
 
@@ -263,7 +239,6 @@ exportRouter.get('/download/:format', async (c) => {
         code: delivery.code,
         error: delivery.message,
         ...(delivery.warnings ? { warnings: delivery.warnings } : {}),
-        ...(delivery.artifactValidation ? { artifactValidation: delivery.artifactValidation } : {}),
       },
       delivery.status,
     )
@@ -285,41 +260,10 @@ async function resolveConfig(c: Context<{ Bindings: Env }>, format: ExportFormat
   return config
 }
 
-type ExportSelectionValidation =
-  | {
-      valid: true
-      includeCollectionIds: string[]
-      includeGroupIds: string[]
-      includeRuleIds: string[]
-      includeRemoteSetIds: string[]
-      ruleSetConversionPolicy?: ExportConfig['ruleSetConversionPolicy']
-    }
-  | { valid: false; error: string }
-
-export function validateExportConfigSelection(body: Partial<ExportConfig>): ExportSelectionValidation {
+export function validateExportConfigWrite(
+  body: Partial<ExportConfig>,
+): { valid: true } | { valid: false; error: string } {
   const booleanError = validateOptionalBooleanFields(body, ['enabled'])
   if (booleanError) return { valid: false, error: booleanError }
-
-  const includeCollectionIds = normalizeIdList(body.includeCollectionIds, 'includeCollectionIds')
-  if (!includeCollectionIds.valid) return includeCollectionIds
-  const includeGroupIds = normalizeIdList(body.includeGroupIds, 'includeGroupIds')
-  if (!includeGroupIds.valid) return includeGroupIds
-  const includeRuleIds = normalizeIdList(body.includeRuleIds, 'includeRuleIds')
-  if (!includeRuleIds.valid) return includeRuleIds
-  const includeRemoteSetIds = normalizeIdList(body.includeRemoteSetIds, 'includeRemoteSetIds')
-  if (!includeRemoteSetIds.valid) return includeRemoteSetIds
-
-  const policy = body.ruleSetConversionPolicy
-  if (policy !== undefined && policy !== null && policy !== 'compatible' && policy !== 'strict') {
-    return { valid: false, error: 'ruleSetConversionPolicy must be compatible, strict, or null' }
-  }
-
-  return {
-    valid: true,
-    includeCollectionIds: includeCollectionIds.value ?? [],
-    includeGroupIds: includeGroupIds.value ?? [],
-    includeRuleIds: includeRuleIds.value ?? [],
-    includeRemoteSetIds: includeRemoteSetIds.value ?? [],
-    ...(policy !== undefined ? { ruleSetConversionPolicy: policy } : {}),
-  }
+  return { valid: true }
 }

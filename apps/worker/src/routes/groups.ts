@@ -204,7 +204,7 @@ export async function findGroupDeleteBlockers(
   id: string,
   workspaceId: string,
 ): Promise<GroupDeleteBlocker[]> {
-  const [groups, rules, ruleSets, exportConfigs, settings] = await Promise.all([
+  const [groups, rules, ruleSets, settings] = await Promise.all([
     db.prepare('SELECT id, name, type, collection_ids, group_ids, enabled, is_builtin FROM groups WHERE workspace_id = ?')
       .bind(workspaceId)
       .all<{ id: string; name: string; type: string; collection_ids: string | null; group_ids: string | null; enabled: number; is_builtin: number }>(),
@@ -214,9 +214,6 @@ export async function findGroupDeleteBlockers(
     db.prepare('SELECT id, name FROM remote_rule_sets WHERE workspace_id = ? AND (target_group_id = ? OR target_override_group_id = ?) ORDER BY sort_order, id')
       .bind(workspaceId, id, id)
       .all<{ id: string; name: string }>(),
-    db.prepare('SELECT id, name, include_group_ids FROM export_configs WHERE workspace_id = ?')
-      .bind(workspaceId)
-      .all<{ id: string; name: string; include_group_ids: string | null }>(),
     db.prepare('SELECT routing_outlet_preferences FROM app_settings WHERE id = ?')
       .bind(workspaceId)
       .first<{ routing_outlet_preferences: string | null }>(),
@@ -241,13 +238,6 @@ export async function findGroupDeleteBlockers(
       dependency: { type: 'remote-rule-set' as const, id: ruleSet.id, name: ruleSet.name || ruleSet.id },
       remediation: { target: 'remote-rule-sets' as const, id: ruleSet.id },
     })),
-    ...exportConfigs.results
-      .filter(config => parseStoredIdList(config.include_group_ids).includes(id))
-      .map(config => ({
-        error: `group is included by export profile: ${config.name || config.id}`,
-        dependency: { type: 'export-profile' as const, id: config.id, name: config.name || config.id },
-        remediation: { target: 'export' as const, id: config.id },
-      })),
   ]
 
   if (settings?.routing_outlet_preferences) {

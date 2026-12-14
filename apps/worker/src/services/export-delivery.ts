@@ -8,27 +8,14 @@ import type {
   CompatibilityWarning,
   ExportConfig,
   ExportFormat,
-  ExportResult,
   ProxySource,
-  RuleSetConversionPolicy,
 } from '@uni-conf/types'
 import { buildExportData, type ExportData } from '../export-data'
 import { renderExportData, type RenderedExport } from '../generators/export-renderer'
 import { getAppSettings } from './app-settings'
 import { buildContentEtag, requestMatchesEtag } from './crypto-utils'
-import { validateRenderedExport } from './export-artifact-validation'
 import { findBlockingExportWarning } from './export-validation'
 import { exportNeedsInlineManagedRealIpDomains, getManagedRealIpDomains } from './managed-dns-resources'
-import { preflightRuleSetConversions } from './rule-set-conversion'
-
-export function resolveExportRuleSetConversionPolicy(
-  config: Pick<ExportConfig, 'ruleSetConversionPolicy'>,
-  globalPolicy: RuleSetConversionPolicy,
-): RuleSetConversionPolicy {
-  return config.ruleSetConversionPolicy === 'compatible' || config.ruleSetConversionPolicy === 'strict'
-    ? config.ruleSetConversionPolicy
-    : globalPolicy
-}
 
 export async function buildExportRenderOptions(
   requestUrl: string,
@@ -58,11 +45,10 @@ export type ExportDeliveryOutcome =
     }
   | {
       ok: false
-      code: 'export_not_ready' | 'conversion_incomplete' | 'export_format_invalid' | 'artifact_invalid'
-      status: 400 | 409 | 500
+      code: 'export_not_ready' | 'export_format_invalid'
+      status: 400 | 409
       message: string
       warnings?: CompatibilityWarning[]
-      artifactValidation?: ExportResult['artifactValidation']
       sources: ProxySource[]
     }
 
@@ -88,20 +74,6 @@ export async function prepareExportDelivery(params: {
       sources: exportData.sources,
     }
   }
-  const conversionPreflight = await preflightRuleSetConversions(exportData, format, {
-    kv,
-    policy: resolveExportRuleSetConversionPolicy(config, settings.ruleSetConversionPolicy),
-  })
-  if (conversionPreflight.blockingWarning) {
-    return {
-      ok: false,
-      code: 'conversion_incomplete',
-      status: 409,
-      message: conversionPreflight.blockingWarning.message,
-      warnings: conversionPreflight.warnings,
-      sources: exportData.sources,
-    }
-  }
   const rendered = renderExportData(
     exportData,
     format,
@@ -113,17 +85,6 @@ export async function prepareExportDelivery(params: {
       code: 'export_format_invalid',
       status: 400,
       message: `Unsupported format: ${format}`,
-      sources: exportData.sources,
-    }
-  }
-  const artifactValidation = validateRenderedExport(format, rendered.content)
-  if (!artifactValidation.valid) {
-    return {
-      ok: false,
-      code: 'artifact_invalid',
-      status: 500,
-      message: 'Generated export failed structural validation',
-      artifactValidation,
       sources: exportData.sources,
     }
   }

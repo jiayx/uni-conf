@@ -12,10 +12,6 @@ describe('zero setup defaults integration', () => {
       name: 'UniConf',
       format: 'mihomo',
       enabled: true,
-      includeCollectionIds: [],
-      includeGroupIds: [],
-      includeRuleIds: [],
-      includeRemoteSetIds: [],
     });
     expect(db.state.appSettings.default_export_token).toBe(config.token);
     expect(db.state.collections.map((row) => row.name).sort()).toEqual([

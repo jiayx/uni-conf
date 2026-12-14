@@ -1,6 +1,7 @@
 import { EnabledSwitch } from '@/components/ui/EnabledSwitch/EnabledSwitch'
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
 import { Button } from '@/components/ui/Button/Button'
@@ -9,31 +10,33 @@ import { FormModal } from '@/components/ui/Modal/Modal'
 import { Input } from '@/components/ui/Input/Input'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { TableSkeleton } from '@/components/ui/Skeleton/Skeleton'
 import { BatchSelectionBar } from '@/components/ui/BatchSelectionBar/BatchSelectionBar'
-import { CheckboxField, formFieldStyles, SelectField, TextareaField } from '@/components/ui/FormFields/FormFields'
+import { CheckboxField, SelectField, TextareaField } from '@/components/ui/FormFields/FormFields'
 import { PlusIcon } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
 import { useRulesStore } from '@/store/rules.store'
 import { useGroupsStore } from '@/store/groups.store'
+import { toast } from '@/store/toast.store'
+import { RemoteRuleSets } from '@/pages/RemoteRuleSets/RemoteRuleSets'
 import { MANUAL_RULE_TYPES, parseManualRulesWithDiagnostics, type ManualRuleForm } from '@/core/rules/manual-rules'
-import { summarizeBatchRuleCompatibility, type BatchRuleCompatibilitySummary } from '@/core/rules/batch-rule-compatibility'
 import { useBatchSelection } from '@/core/hooks/useBatchSelection'
 import { useFormModal } from '@/core/hooks/useFormModal'
 import { useRowAction } from '@/core/hooks/useRowAction'
 import { useRuleTargetGroups } from '@/core/hooks/useRuleTargetGroups'
 import { useRequestedEdit } from '@/core/navigation/use-requested-edit'
 import {
-  FULL_CONFIG_EXPORT_FORMATS,
   MAX_NODE_SEARCH_LENGTH,
   MAX_RULE_BATCH_SELECTION,
-  getRuleNoResolveHandling,
-  resolveRuleForExport,
   validateAndNormalizeRulePayload,
 } from '@uni-conf/shared'
 import type { ProxyRule, RuleType } from '@uni-conf/types'
 import pageStyles from '@/styles/page.module.css'
 import tableStyles from '@/components/ui/DataTable/DataTable.module.css'
 import styles from './Rules.module.css'
+
+type RulesTab = 'custom' | 'sets'
 
 const ISSUE_REASON_KEYS = {
   'unsupported-type': 'rules.batch_issue_unsupported_type',
@@ -62,6 +65,53 @@ const createEmptyBatchForm = (targetGroupId = ''): BatchForm => ({ text: '', tar
 
 export function Rules() {
   const { t } = useTranslation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab: RulesTab = searchParams.get('tab') === 'sets' ? 'sets' : 'custom'
+
+  const setTab = (tab: RulesTab) => {
+    const next = new URLSearchParams(searchParams)
+    if (tab === 'custom') {
+      next.delete('tab')
+      next.delete('group')
+    } else {
+      next.set('tab', tab)
+    }
+    next.delete('edit')
+    setSearchParams(next, { replace: true })
+  }
+
+  return (
+    <div className={pageStyles.page}>
+      <PageHeader title={t('rules.title')} />
+      <div className={pageStyles.tabs} role="tablist" aria-label={t('rules.title')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'custom'}
+          className={`${pageStyles.tab} ${activeTab === 'custom' ? pageStyles.tabActive : ''}`}
+          onClick={() => setTab('custom')}
+        >
+          {t('rules.tab_custom')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'sets'}
+          className={`${pageStyles.tab} ${activeTab === 'sets' ? pageStyles.tabActive : ''}`}
+          onClick={() => setTab('sets')}
+        >
+          {t('rules.tab_sets')}
+        </button>
+      </div>
+
+      {activeTab === 'sets' ? <RemoteRuleSets embedded /> : <CustomRulesTab />}
+    </div>
+  )
+}
+
+function CustomRulesTab() {
+  const { t } = useTranslation()
+  const [searchParams, setSearchParams] = useSearchParams()
   const confirmAction = useConfirmDialog()
   const {
     rules, loading, error: loadError,
@@ -82,7 +132,15 @@ export function Rules() {
     void fetchGroups()
   }, [fetchRules, fetchGroups])
 
+  useEffect(() => {
+    if (loadError != null && rules.length > 0) toast.error(loadError)
+  }, [loadError, rules.length])
+
   const { targetGroups, defaultTargetGroupId, getGroupName } = useRuleTargetGroups(groups)
+  const ruleIndexById = useMemo(
+    () => new Map(rules.map((rule, index) => [rule.id, index])),
+    [rules],
+  )
   const batchParsed = useMemo(
     () => parseManualRulesWithDiagnostics(
       batchModal.form.text,
@@ -91,10 +149,6 @@ export function Rules() {
       rules.length,
     ),
     [batchModal.form.targetGroupId, batchModal.form.text, defaultTargetGroupId, rules.length, targetGroups],
-  )
-  const batchCompatibility = useMemo(
-    () => summarizeBatchRuleCompatibility(batchParsed.rules, FULL_CONFIG_EXPORT_FORMATS),
-    [batchParsed.rules],
   )
 
   const normalizedSearch = search.trim().toLocaleLowerCase()
@@ -113,6 +167,10 @@ export function Rules() {
   const filtersActive = Boolean(normalizedSearch || filterType || filterTarget || filterStatus)
   const selection = useBatchSelection(filteredRules.map(r => r.id), MAX_RULE_BATCH_SELECTION, setRulesEnabled)
 
+  const ruleTypeOptions = MANUAL_RULE_TYPES.includes(modal.form.type)
+    ? MANUAL_RULE_TYPES
+    : [...MANUAL_RULE_TYPES, modal.form.type]
+
   const resetFilters = () => {
     setSearch('')
     setFilterType('')
@@ -121,8 +179,18 @@ export function Rules() {
     selection.clear()
   }
 
-  const { openEdit: openModalEdit } = modal
-  const openCreate = () => modal.openCreate(createEmptyForm(rules.length, defaultTargetGroupId))
+  const { openCreate: openModalCreate, openEdit: openModalEdit } = modal
+  const openCreate = useCallback(
+    () => openModalCreate(createEmptyForm(rules.length, defaultTargetGroupId)),
+    [defaultTargetGroupId, openModalCreate, rules.length],
+  )
+  useEffect(() => {
+    if (searchParams.get('create') !== '1') return
+    openCreate()
+    const next = new URLSearchParams(searchParams)
+    next.delete('create')
+    setSearchParams(next, { replace: true })
+  }, [openCreate, searchParams, setSearchParams])
   const openEdit = useCallback((rule: ProxyRule) => {
     openModalEdit(rule, {
       name: rule.name ?? '',
@@ -136,7 +204,7 @@ export function Rules() {
       notes: rule.notes ?? '',
     })
   }, [openModalEdit])
-  useRequestedEdit(rules, openEdit)
+  useRequestedEdit(rules, openEdit, undefined, loading)
 
   const openBatch = () => batchModal.openCreate(createEmptyBatchForm(defaultTargetGroupId))
 
@@ -153,7 +221,7 @@ export function Rules() {
       targetGroupId: modal.form.targetGroupId || defaultTargetGroupId,
       notes: modal.form.notes?.trim() ?? '',
     }
-    if (!payload.payload) {
+    if (payload.type !== 'MATCH' && !payload.payload) {
       modal.setError(t('rules.payload_required'))
       return
     }
@@ -221,18 +289,17 @@ export function Rules() {
     }
   }
 
-  const moveRule = async (index: number, direction: -1 | 1) => {
-    const target = index + direction
-    if (target < 0 || target >= rules.length || reordering) return
+  const moveRuleTo = async (index: number, target: number) => {
+    if (index === target || target < 0 || target >= rules.length || reordering) return
     const ordered = [...rules]
     const [item] = ordered.splice(index, 1)
+    if (!item) return
     ordered.splice(target, 0, item)
     setReordering(true)
-    rowAction.setError(null)
     try {
       await reorderRules(ordered.map(rule => rule.id))
     } catch (error) {
-      rowAction.setError(error)
+      toast.error(error)
     } finally {
       setReordering(false)
     }
@@ -244,19 +311,16 @@ export function Rules() {
   )
 
   return (
-    <div className={pageStyles.page}>
-      <PageHeader
-        title={t('rules.title')}
-        description={`${t('rules.reorder_hint')} · ${t('rules.count_summary', { shown: filteredRules.length, total: rules.length })}`}
-        actions={
-          <>
-            <Button variant="secondary" onClick={openBatch}>{t('rules.batch_add')}</Button>
-            <Button onClick={openCreate} icon={<PlusIcon />}>{t('rules.new')}</Button>
-          </>
-        }
-      />
-      {loadError && <ErrorNotice error={loadError} className={tableStyles.bulkError} />}
-      {rowAction.error != null && <ErrorNotice error={rowAction.error} className={tableStyles.bulkError} />}
+    <>
+      <div className={styles.tabToolbar}>
+        <div className={styles.tabSummary}>
+          {t('rules.count_summary', { shown: filteredRules.length, total: rules.length })}
+        </div>
+        <div className={styles.tabActions}>
+          <Button variant="secondary" onClick={openBatch}>{t('rules.batch_add')}</Button>
+          <Button onClick={openCreate} icon={<PlusIcon />}>{t('rules.new')}</Button>
+        </div>
+      </div>
 
       {rules.length > 0 && (
         <div className={`${tableStyles.filters} ${styles.filters}`}>
@@ -302,7 +366,9 @@ export function Rules() {
       />
 
       {loading && rules.length === 0 ? (
-        <div className={pageStyles.loading}>{t('common.loading')}</div>
+        <TableSkeleton rows={6} cols={5} />
+      ) : loadError != null && rules.length === 0 ? (
+        <LoadErrorState error={loadError} onRetry={() => void fetchRules()} />
       ) : rules.length === 0 ? (
         <EmptyState title={t('rules.empty_title')} description={t('rules.empty_description')} action={{ label: t('rules.new'), onClick: openCreate }} />
       ) : filteredRules.length === 0 ? (
@@ -328,9 +394,13 @@ export function Rules() {
             </thead>
             <tbody>
               {filteredRules.map(rule => {
-                const index = rules.findIndex(item => item.id === rule.id)
-                const rowBusy = rowAction.busyId === `toggle:${rule.id}` || rowAction.busyId === `delete:${rule.id}`
+                const index = ruleIndexById.get(rule.id) ?? 0
+                const toggling = rowAction.isBusy(`toggle:${rule.id}`)
+                const deleting = rowAction.isBusy(`delete:${rule.id}`)
+                const rowBusy = toggling || deleting
                 const labelName = rule.name || rule.payload || rule.type
+                const isFirst = index === 0
+                const isLast = index === rules.length - 1
                 return (
                   <tr key={rule.id} className={tableStyles.row}>
                     <td className={tableStyles.selectionColumn} data-label={t('rules.selection')}>
@@ -346,8 +416,10 @@ export function Rules() {
                       <div className={styles.orderCell}>
                         <span>{index + 1}</span>
                         <div className={styles.orderControls}>
-                          <IconActionButton action="move_up" disabled={filtersActive || reordering || index === 0} onClick={() => void moveRule(index, -1)} title={filtersActive ? t('rules.reorder_filtered_notice') : t('common.move_up')} />
-                          <IconActionButton action="move_down" disabled={filtersActive || reordering || index === rules.length - 1} onClick={() => void moveRule(index, 1)} title={filtersActive ? t('rules.reorder_filtered_notice') : t('common.move_down')} />
+                          <IconActionButton action="move_top" disabled={filtersActive || reordering || isFirst} onClick={() => void moveRuleTo(index, 0)} title={filtersActive ? t('rules.reorder_filtered_notice') : t('common.move_top')} />
+                          <IconActionButton action="move_up" disabled={filtersActive || reordering || isFirst} onClick={() => void moveRuleTo(index, index - 1)} title={filtersActive ? t('rules.reorder_filtered_notice') : t('common.move_up')} />
+                          <IconActionButton action="move_down" disabled={filtersActive || reordering || isLast} onClick={() => void moveRuleTo(index, index + 1)} title={filtersActive ? t('rules.reorder_filtered_notice') : t('common.move_down')} />
+                          <IconActionButton action="move_bottom" disabled={filtersActive || reordering || isLast} onClick={() => void moveRuleTo(index, rules.length - 1)} title={filtersActive ? t('rules.reorder_filtered_notice') : t('common.move_bottom')} />
                         </div>
                       </div>
                     </td>
@@ -362,7 +434,7 @@ export function Rules() {
                       <EnabledSwitch
                         checked={rule.enabled}
                         aria-label={labelName}
-                        loading={rowAction.busyId === `toggle:${rule.id}`}
+                        loading={toggling}
                         disabled={rowBusy}
                         onClick={() => void rowAction.run(`toggle:${rule.id}`, () => updateRule(rule.id, { enabled: !rule.enabled }))}
                       />
@@ -372,7 +444,7 @@ export function Rules() {
                         <IconActionButton action="edit" disabled={rowBusy} onClick={() => openEdit(rule)} />
                         <IconActionButton
                           action="delete"
-                          loading={rowAction.busyId === `delete:${rule.id}`}
+                          loading={deleting}
                           disabled={rowBusy}
                           aria-label={t('rules.delete_rule', { name: labelName })}
                           onClick={() => void handleDelete(rule)}
@@ -395,16 +467,18 @@ export function Rules() {
         saving={modal.saving}
         title={modal.editing ? t('rules.edit') : t('rules.new')}
       >
-        {modal.error != null && <ErrorNotice error={modal.error} className={formFieldStyles.formError} />}
+        {modal.error != null && <ErrorNotice error={modal.error} />}
         <Input label={t('rules.name_optional')} value={modal.form.name ?? ''} onChange={e => modal.setField('name', e.target.value)} />
         <SelectField
           id="manual-rule-type"
           label={t('rules.type')}
           value={modal.form.type}
           onChange={e => modal.setField('type', e.target.value as RuleType)}
-          options={MANUAL_RULE_TYPES.map(type => ({ value: type, label: type }))}
+          options={ruleTypeOptions.map(type => ({ value: type, label: type }))}
         />
-        <Input label={t('rules.payload')} value={modal.form.payload} onChange={e => modal.setField('payload', e.target.value)} placeholder={t('rules.payload_placeholder')} />
+        {modal.form.type !== 'MATCH' && (
+          <Input label={t('rules.payload')} value={modal.form.payload} onChange={e => modal.setField('payload', e.target.value)} placeholder={t('rules.payload_placeholder')} />
+        )}
         <SelectField
           id="manual-rule-target"
           label={t('rules.target')}
@@ -416,7 +490,6 @@ export function Rules() {
         </SelectField>
         <CheckboxField label={t('common.enabled')} checked={modal.form.enabled} onChange={e => modal.setField('enabled', e.target.checked)} />
         <CheckboxField label={t('rules.no_resolve')} checked={modal.form.noResolve ?? false} onChange={e => modal.setField('noResolve', e.target.checked)} />
-        <RuleCompatibilityPreview type={modal.form.type} payload={modal.form.payload} noResolve={modal.form.noResolve ?? false} />
         <Input label={t('common.notes')} value={modal.form.notes ?? ''} onChange={e => modal.setField('notes', e.target.value)} />
       </FormModal>
 
@@ -429,7 +502,7 @@ export function Rules() {
         title={t('rules.batch_add')}
         size="lg"
       >
-        {batchModal.error != null && <ErrorNotice error={batchModal.error} className={formFieldStyles.formError} />}
+        {batchModal.error != null && <ErrorNotice error={batchModal.error} />}
         <SelectField
           id="manual-rule-batch-target"
           label={t('rules.target')}
@@ -447,136 +520,9 @@ export function Rules() {
           value={batchModal.form.text}
           onChange={e => { batchModal.setField('text', e.target.value); batchModal.setError(null) }}
           placeholder={'DOMAIN-SUFFIX,example.com,PROXY\nDOMAIN,api.example.com\nIP-CIDR,10.0.0.0/8,no-resolve'}
+          hint={t('rules.batch_help')}
         />
-        <div className={styles.helpText}>{t('rules.batch_help')}</div>
-        {batchParsed.candidateCount > 0 && (
-          <BatchRuleCompatibilityPreview
-            candidateCount={batchParsed.candidateCount}
-            validCount={batchParsed.rules.length}
-            invalidCount={batchParsed.issues.length}
-            summaries={batchCompatibility}
-          />
-        )}
       </FormModal>
-    </div>
+    </>
   )
-}
-
-function BatchRuleCompatibilityPreview({
-  candidateCount,
-  validCount,
-  invalidCount,
-  summaries,
-}: {
-  candidateCount: number
-  validCount: number
-  invalidCount: number
-  summaries: BatchRuleCompatibilitySummary[]
-}) {
-  const { t } = useTranslation()
-  return (
-    <section className={styles.batchCompatibility} aria-labelledby="batch-rule-compatibility-title">
-      <div className={styles.compatibilityHeader}>
-        <strong id="batch-rule-compatibility-title">{t('rules.batch_compatibility_title')}</strong>
-        <span>{t('rules.batch_compatibility_summary', { total: candidateCount, valid: validCount, invalid: invalidCount })}</span>
-      </div>
-      {validCount > 0 && (
-        <div className={styles.batchCompatibilityTableWrapper}>
-          <table className={styles.batchCompatibilityTable}>
-            <thead>
-              <tr>
-                <th>{t('rules.batch_compatibility_client')}</th>
-                <th>{t('rules.compat_full')}</th>
-                <th>{t('rules.compat_convert')}</th>
-                <th>{t('rules.compat_partial')}</th>
-                <th>{t('rules.compat_unsupported')}</th>
-                <th>{t('rules.batch_compatibility_option_omitted')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summaries.map(summary => (
-                <tr key={summary.format}>
-                  <th scope="row">{t(`export.formats.${summary.format}`)}</th>
-                  <td>{summary.full}</td>
-                  <td className={summary.convert > 0 ? styles.countConvert : undefined}>{summary.convert}</td>
-                  <td className={summary.partial > 0 ? styles.countPartial : undefined}>{summary.partial}</td>
-                  <td className={summary.unsupported > 0 ? styles.countUnsupported : undefined}>{summary.unsupported}</td>
-                  <td className={summary.optionOmitted > 0 ? styles.countPartial : undefined}>{summary.optionOmitted}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {invalidCount > 0 && (
-        <div className={styles.batchCompatibilityInvalid}>
-          {t('rules.batch_compatibility_invalid_hint', { count: invalidCount })}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function RuleCompatibilityPreview({ type, payload, noResolve }: { type: RuleType; payload: string; noResolve: boolean }) {
-  const { t } = useTranslation()
-  const preview = useMemo(() => {
-    const validation = validateAndNormalizeRulePayload(type, payload)
-    if (!validation.valid) return null
-    return FULL_CONFIG_EXPORT_FORMATS.map(format => {
-      const resolution = resolveRuleForExport(type, validation.payload, format)
-      const noResolveHandling = noResolve ? getRuleNoResolveHandling(type, format) : null
-      const noResolveOmitted = noResolveHandling === 'omit'
-      return {
-        format,
-        resolution,
-        noResolveOmitted,
-        noResolveImplicit: noResolveHandling === 'implicit',
-        noResolveNative: noResolveHandling === 'native',
-        displayLevel: noResolveOmitted && resolution.level === 'full' ? ('partial' as const) : resolution.level,
-      }
-    })
-  }, [noResolve, payload, type])
-
-  if (!preview || !payload.trim()) return null
-
-  const source = formatRuleExpression(type, payload.trim(), noResolve)
-  return (
-    <details className={styles.compatibilityPreview}>
-      <summary id="manual-rule-compatibility-title">{t('rules.compatibility_preview_title')}</summary>
-      <div className={styles.compatibilityHeader}><span>{t('rules.compatibility_preview_desc')}</span></div>
-      <div className={styles.compatibilityGrid}>
-        {preview.map(item => {
-          const target = item.resolution.level === 'unsupported'
-            ? t('rules.compatibility_not_exported')
-            : formatRuleExpression(item.resolution.type, item.resolution.payload, noResolve && item.noResolveNative)
-          const showArrow = item.resolution.level === 'convert'
-            || item.resolution.level === 'unsupported'
-            || item.noResolveOmitted
-            || item.noResolveImplicit
-          return (
-            <article
-              key={item.format}
-              className={`${styles.compatibilityItem} ${styles[item.displayLevel]}`}
-              aria-label={t('rules.compatibility_client_result', {
-                client: t(`export.formats.${item.format}`),
-                result: t(`rules.compat_${item.displayLevel}`),
-              })}
-            >
-              <div className={styles.compatibilityItemHeader}>
-                <strong>{t(`export.formats.${item.format}`)}</strong>
-                <span>{t(`rules.compat_${item.displayLevel}`)}</span>
-              </div>
-              <code>{source}{showArrow && <> → {target}</>}</code>
-              {item.noResolveOmitted && <small>{t('rules.compatibility_no_resolve_omitted')}</small>}
-              {item.noResolveImplicit && <small>{t('rules.compatibility_no_resolve_implicit')}</small>}
-            </article>
-          )
-        })}
-      </div>
-    </details>
-  )
-}
-
-function formatRuleExpression(type: string, payload: string, noResolve = false): string {
-  return [type, ...(payload ? [payload] : []), ...(noResolve ? ['no-resolve'] : [])].join(',')
 }

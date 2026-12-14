@@ -140,7 +140,7 @@ describe('node UDP and QUIC settings', () => {
   it.each(['mihomo', 'singbox', 'quantumultx', 'shadowrocket', 'nodes_raw'] as ExportFormat[])(
     'reports unavailable per-node QUIC control for %s', format => {
       const node = makeNode('ss', { udp: true, blockQuic: false })
-      expect(resolveExportWarnings(exportData(node), format, { showCompatibilityWarnings: true })).toContainEqual(
+      expect(resolveExportWarnings(exportData(node), format)).toContainEqual(
         expect.objectContaining({ code: 'node-network-option-unsupported', nodeId: 'node', level: 'partial' }),
       )
     },
@@ -148,7 +148,7 @@ describe('node UDP and QUIC settings', () => {
 
   it.each(['surge', 'singbox'] as const)('warns when %s cannot disable automatic AnyTLS UDP', format => {
     const node = makeNode('anytls', { udp: false })
-    expect(resolveExportWarnings(exportData(node), format, { showCompatibilityWarnings: true }))
+    expect(resolveExportWarnings(exportData(node), format))
       .toContainEqual(expect.objectContaining({
         code: 'node-network-option-unsupported', message: expect.stringContaining('udp=false'),
       }))
@@ -157,7 +157,7 @@ describe('node UDP and QUIC settings', () => {
 
   it.each(['loon', 'surge', 'stash', 'egern'] as const)('does not warn about supported options in %s', format => {
     const node = makeNode('ss', { udp: true, blockQuic: false })
-    expect(resolveExportWarnings(exportData(node), format, { showCompatibilityWarnings: true }))
+    expect(resolveExportWarnings(exportData(node), format))
       .not.toContainEqual(expect.objectContaining({ code: 'node-network-option-unsupported' }))
   })
 })

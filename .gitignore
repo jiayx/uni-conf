@@ -9,6 +9,7 @@ apps/web/dist/
 apps/worker/dist/
 
 # Cloudflare
+.cloudflare/
 .wrangler/
 .dev.vars*
 

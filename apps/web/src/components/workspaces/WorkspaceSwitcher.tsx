@@ -7,22 +7,28 @@ import { DEFAULT_WORKSPACE_ID, getActiveWorkspaceId, setActiveWorkspaceId } from
 import { Button } from '@/components/ui/Button/Button'
 import { Input } from '@/components/ui/Input/Input'
 import { Modal } from '@/components/ui/Modal/Modal'
+import { SvgIcon } from '@/components/ui/Icons/Icons'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
+import { useHasUnsavedChanges } from '@/core/forms/use-unsaved-changes'
 import styles from './WorkspaceSwitcher.module.css'
 
 export function WorkspaceSwitcher() {
   const { t } = useTranslation()
   const confirm = useConfirmDialog()
+  const hasUnsavedChanges = useHasUnsavedChanges()
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [activeId] = useState(getActiveWorkspaceId)
   const [managerOpen, setManagerOpen] = useState(false)
   const [newName, setNewName] = useState('')
   const [editingNames, setEditingNames] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
+  const [loadError, setLoadError] = useState<string>()
+  const [actionError, setActionError] = useState<string>()
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     const items = await api.workspaces.list()
+    setLoadError(undefined)
     setWorkspaces(items)
     setEditingNames(Object.fromEntries(items.map(item => [item.id, item.name])))
     if (activeId !== DEFAULT_WORKSPACE_ID && !items.some(item => item.id === activeId)) {
@@ -34,23 +40,34 @@ export function WorkspaceSwitcher() {
   useEffect(() => {
     // load updates state only after awaiting the workspace API.
     // oxlint-disable-next-line react/set-state-in-effect
-    void load().catch(() => setError(t('workspaces.load_failed')))
+    void load().catch(() => setLoadError(t('workspaces.load_failed')))
   }, [load, t])
 
-  const switchWorkspace = (id: string) => {
+  const confirmReloadIfDirty = useCallback(async (): Promise<boolean> => {
+    if (!hasUnsavedChanges) return true
+    return confirm({
+      title: t('common.unsaved_changes_title'),
+      description: t('common.unsaved_changes_confirm'),
+      confirmLabel: t('common.discard_changes'),
+      danger: true,
+    })
+  }, [confirm, hasUnsavedChanges, t])
+
+  const switchWorkspace = async (id: string) => {
     if (id === activeId) return
+    if (!(await confirmReloadIfDirty())) return
     setActiveWorkspaceId(id)
     window.location.reload()
   }
 
   const runAction = async (fallbackKey: string, task: () => Promise<boolean | void>) => {
     setBusy(true)
-    setError(undefined)
+    setActionError(undefined)
     try {
       const reloads = await task()
       if (reloads) return
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t(fallbackKey))
+      setActionError(cause instanceof Error ? cause.message : t(fallbackKey))
     }
     setBusy(false)
   }
@@ -59,6 +76,7 @@ export function WorkspaceSwitcher() {
     const name = newName.trim()
     if (!name) return
     void runAction('workspaces.create_failed', async () => {
+      if (!(await confirmReloadIfDirty())) return
       const created = await api.workspaces.create(name)
       setActiveWorkspaceId(created.id)
       window.location.reload()
@@ -75,16 +93,10 @@ export function WorkspaceSwitcher() {
     })
   }
 
-  const deleteWorkspace = async (workspace: Workspace) => {
-    const accepted = await confirm({
-      title: t('workspaces.delete_title'),
-      description: t('workspaces.delete_confirm', { name: workspace.name }),
-      confirmLabel: t('common.delete'),
-      danger: true,
-    })
-    if (!accepted) return
+  const confirmDeleteWorkspace = async (workspace: Workspace) => {
     await runAction('workspaces.delete_failed', async () => {
       await api.workspaces.remove(workspace.id)
+      setPendingDeleteId(null)
       if (workspace.id === activeId) {
         setActiveWorkspaceId(DEFAULT_WORKSPACE_ID)
         window.location.reload()
@@ -93,6 +105,8 @@ export function WorkspaceSwitcher() {
       await load()
     })
   }
+
+  const modalError = actionError ?? loadError
 
   return (
     <>
@@ -103,7 +117,7 @@ export function WorkspaceSwitcher() {
             className={styles.select}
             aria-label={t('workspaces.current')}
             value={activeId}
-            onChange={event => switchWorkspace(event.target.value)}
+            onChange={event => void switchWorkspace(event.target.value)}
           >
             {workspaces.map(workspace => (
               <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
@@ -112,17 +126,29 @@ export function WorkspaceSwitcher() {
           <button
             type="button"
             className={styles.manageButton}
-            onClick={() => setManagerOpen(true)}
+            onClick={() => { setActionError(undefined); setPendingDeleteId(null); setManagerOpen(true) }}
             aria-label={t('workspaces.manage')}
           >
-            <span aria-hidden="true">•••</span>
+            <SvgIcon name="moreHorizontal" size={16} />
           </button>
         </div>
+        {loadError && (
+          <div className={styles.sidebarError} role="alert">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              className={styles.retryLink}
+              onClick={() => void load().catch(() => setLoadError(t('workspaces.load_failed')))}
+            >
+              {t('common.refresh')}
+            </button>
+          </div>
+        )}
       </div>
 
       <Modal
         open={managerOpen}
-        onOpenChange={setManagerOpen}
+        onOpenChange={open => { setManagerOpen(open); if (!open) setPendingDeleteId(null) }}
         title={t('workspaces.manage')}
         description={t('workspaces.description')}
         size="md"
@@ -140,33 +166,69 @@ export function WorkspaceSwitcher() {
         </div>
 
         <div className={styles.list}>
-          {workspaces.map(workspace => (
-            <div className={styles.row} key={workspace.id}>
-              <Input
-                value={editingNames[workspace.id] ?? workspace.name}
-                onChange={event => setEditingNames(current => ({ ...current, [workspace.id]: event.target.value }))}
-                maxLength={60}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={busy || editingNames[workspace.id]?.trim() === workspace.name}
-                onClick={() => renameWorkspace(workspace)}
-              >
-                {t('common.save')}
-              </Button>
-              {!workspace.isDefault && (
-                <IconActionButton
-                  action="delete"
-                  disabled={busy}
-                  onClick={() => void deleteWorkspace(workspace)}
-                  aria-label={`${t('common.delete')}: ${workspace.name}`}
-                />
-              )}
-            </div>
-          ))}
+          {workspaces.map(workspace => {
+            const trimmedName = (editingNames[workspace.id] ?? workspace.name).trim()
+            const confirmingDelete = pendingDeleteId === workspace.id
+            const willDiscardUnsaved = workspace.id === activeId && hasUnsavedChanges
+            return (
+              <div className={styles.rowGroup} key={workspace.id}>
+                <div className={styles.row}>
+                  <Input
+                    value={editingNames[workspace.id] ?? workspace.name}
+                    onChange={event => setEditingNames(current => ({ ...current, [workspace.id]: event.target.value }))}
+                    maxLength={60}
+                  />
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || !trimmedName || trimmedName === workspace.name}
+                    onClick={() => renameWorkspace(workspace)}
+                  >
+                    {t('common.save')}
+                  </Button>
+                  {!workspace.isDefault && (
+                    <IconActionButton
+                      action="delete"
+                      disabled={busy}
+                      onClick={() => {
+                        setActionError(undefined)
+                        setPendingDeleteId(current => (current === workspace.id ? null : workspace.id))
+                      }}
+                      aria-label={`${t('common.delete')}: ${workspace.name}`}
+                    />
+                  )}
+                </div>
+                {confirmingDelete && (
+                  <div className={styles.deleteConfirmRow} role="alert">
+                    <span className={styles.deleteConfirmText}>
+                      {t('workspaces.delete_confirm', { name: workspace.name })}
+                      {willDiscardUnsaved ? ` ${t('common.unsaved_changes_confirm')}` : ''}
+                    </span>
+                    <div className={styles.deleteConfirmActions}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setPendingDeleteId(null)}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        loading={busy}
+                        onClick={() => void confirmDeleteWorkspace(workspace)}
+                      >
+                        {t('common.delete')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          })}
         </div>
-        {error && <div className={styles.error} role="alert">{error}</div>}
+        {modalError && <div className={styles.error} role="alert">{modalError}</div>}
       </Modal>
     </>
   )

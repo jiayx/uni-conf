@@ -3,10 +3,15 @@ import { useTranslation } from 'react-i18next'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
 import { UnsavedChangesContext } from './unsaved-changes-context'
 
+export function useHasUnsavedChanges(): boolean {
+  return useContext(UnsavedChangesContext)?.hasDirtyForms ?? false
+}
+
 export function useUnsavedChangesGuard(dirty: boolean) {
   const { t } = useTranslation()
   const confirmAction = useConfirmDialog()
-  const register = useContext(UnsavedChangesContext)
+  const context = useContext(UnsavedChangesContext)
+  const register = context?.register
   const idRef = useRef(Symbol('unsaved-form'))
 
   useEffect(() => {

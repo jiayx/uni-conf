@@ -46,7 +46,7 @@ describe('api client', () => {
     const encoded = 'id%2Fa%20b%3F%23%25'
 
     await api.sources.refresh(id)
-    await api.sources.retryStructuredImport(id)
+    await api.sources.listRuleSets(id)
     await api.nodes.getUri(id)
     await api.nodes.update(id, { enabled: false })
     await api.collections.updateWithGroup(id, { name: 'Updated' }, 'select')
@@ -57,7 +57,7 @@ describe('api client', () => {
 
     expect(fetchMock.mock.calls.map(call => [call[0], call[1]?.method])).toEqual([
       [`/api/sources/${encoded}/refresh`, 'POST'],
-      [`/api/sources/imports/${encoded}/structured/retry`, 'POST'],
+      [`/api/sources/${encoded}/rule-sets`, 'GET'],
       [`/api/nodes/${encoded}/uri`, 'GET'],
       [`/api/nodes/${encoded}`, 'PUT'],
       [`/api/collections/${encoded}/with-group`, 'PUT'],
@@ -186,10 +186,10 @@ describe('api client', () => {
             remediation: { target: 'rules', id: 'rule-1' },
           },
           {
-            type: 'export-profile',
-            id: 'export-1',
+            type: 'policy-group',
+            id: 'group-2',
             name: 'Mobile',
-            remediation: { target: 'export', id: 'export-1' },
+            remediation: { target: 'groups', id: 'group-2' },
           },
         ],
       },
@@ -208,10 +208,10 @@ describe('api client', () => {
             remediation: { target: 'rules', id: 'rule-1' },
           },
           {
-            type: 'export-profile',
-            id: 'export-1',
+            type: 'policy-group',
+            id: 'group-2',
             name: 'Mobile',
-            remediation: { target: 'export', id: 'export-1' },
+            remediation: { target: 'groups', id: 'group-2' },
           },
         ],
       },

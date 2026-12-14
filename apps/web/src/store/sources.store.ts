@@ -7,7 +7,7 @@ import type {
   SourceRefreshResult,
 } from '@uni-conf/types'
 import { api } from '@/lib/api'
-import { removeById, replaceById, runFetch } from './crud'
+import { nextFetchSequence, removeById, replaceById, runFetch } from './crud'
 
 interface SourcesState {
   sources: ProxySource[]
@@ -21,6 +21,7 @@ interface SourcesState {
   updateSource: (id: string, data: Partial<ProxySource>) => Promise<void>
   deleteSource: (id: string) => Promise<void>
   refreshSource: (id: string) => Promise<SourceRefreshResult>
+  reset: () => void
 }
 
 function applyCreateResult(
@@ -82,5 +83,9 @@ export const useSourcesStore = create<SourcesState>((set, get) => ({
       })
       throw e
     }
+  },
+  reset: () => {
+    nextFetchSequence(set, 'sources')
+    set({ sources: [], loading: false, error: null, refreshResults: {}, refreshErrors: {} })
   },
 }))

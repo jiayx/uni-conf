@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ProxyGroup } from '@uni-conf/types'
 import { api } from '@/lib/api'
-import { removeById, replaceById, runFetch, sortByOrder } from './crud'
+import { nextFetchSequence, removeById, replaceById, runFetch, sortByOrder } from './crud'
 
 interface GroupsState {
   groups: ProxyGroup[]
@@ -12,6 +12,7 @@ interface GroupsState {
   updateGroup: (id: string, data: Partial<ProxyGroup>) => Promise<void>
   deleteGroup: (id: string) => Promise<void>
   reorderGroups: (orderedIds: string[]) => Promise<void>
+  reset: () => void
 }
 
 export const useGroupsStore = create<GroupsState>((set) => ({
@@ -21,11 +22,11 @@ export const useGroupsStore = create<GroupsState>((set) => ({
   fetchGroups: () => runFetch(set, 'groups', async () => sortByOrder(await api.groups.list())),
   addGroup: async (data) => {
     const group = await api.groups.create(data)
-    set(s => ({ groups: [...s.groups, group] }))
+    set(s => ({ groups: sortByOrder([...s.groups, group]) }))
   },
   updateGroup: async (id, data) => {
     const updated = await api.groups.update(id, data)
-    set(s => ({ groups: replaceById(s.groups, id, updated) }))
+    set(s => ({ groups: sortByOrder(replaceById(s.groups, id, updated)) }))
   },
   deleteGroup: async (id) => {
     await api.groups.remove(id)
@@ -33,5 +34,9 @@ export const useGroupsStore = create<GroupsState>((set) => ({
   },
   reorderGroups: async (orderedIds) => {
     set({ groups: sortByOrder(await api.groups.reorder(orderedIds)) })
+  },
+  reset: () => {
+    nextFetchSequence(set, 'groups')
+    set({ groups: [], loading: false, error: null })
   },
 }))

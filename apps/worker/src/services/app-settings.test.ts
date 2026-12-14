@@ -8,7 +8,6 @@ import {
   normalizeOptionalStringList,
   normalizePositiveInteger,
   normalizeRoutingPolicyScenarios,
-  normalizeRuleSetConversionPolicy,
   normalizeTheme,
   normalizeUnmatchedTrafficPolicy,
 } from './app-settings'
@@ -36,8 +35,6 @@ describe('app settings normalization', () => {
     expect(normalizeRoutingPolicyScenarios('[]')).toEqual([])
     expect(normalizeRoutingPolicyScenarios('["diagnostics","streaming","diagnostics"]')).toEqual(['streaming', 'diagnostics'])
     expect(normalizeExportNodeNamingMode('unknown')).toBe('smart')
-    expect(normalizeRuleSetConversionPolicy('strict')).toBe('strict')
-    expect(normalizeRuleSetConversionPolicy('unknown')).toBe('compatible')
     expect(normalizeDnsRealIpDomains('[" +.Example.com ","api.example.com","*.example.com"]'))
       .toEqual(['*.example.com', 'api.example.com'])
     expect(normalizeDnsRealIpDomains('["example.com\\"; injected: true"]')).toEqual([])

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { toast } from '@/store/toast.store'
 
 export function useBatchSelection(
   visibleIds: readonly string[],
@@ -64,6 +65,7 @@ export function useBatchSelection(
       setSelectedIds(new Set())
     } catch (err) {
       setError(err)
+      toast.error(err)
     } finally {
       setBusy(false)
     }

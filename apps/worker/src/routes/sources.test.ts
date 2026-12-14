@@ -1,7 +1,7 @@
 import { SourceRefreshError, isValidSourceFormat, readLimitedSourceContent, refreshSourceById } from '../services/source-refresh'
 import { detectAndParse, filterUsableParsedContent, parseClashGroups, parseClashYaml, parseSingboxGroups } from '../services/source-parser'
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { detectCountry, detectTrafficMultiplier, isSubscriptionInfoNodeName, makeSourceNodeGroupMarker, MAX_SOURCE_CONTENT_BYTES, SOURCE_FORMATS } from '@uni-conf/shared'
+import { detectCountry, detectTrafficMultiplier, isSubscriptionInfoNodeName, MAX_SOURCE_CONTENT_BYTES, SOURCE_FORMATS } from '@uni-conf/shared'
 import type { SourceRefreshResult } from '@uni-conf/types'
 import { ensureZeroSetupDefaults } from '../services/zero-setup'
 import {
@@ -51,7 +51,7 @@ proxy-groups:
 `
 
 describe('Clash YAML Parser', () => {
-  it('previews importable objects without exposing credentials', () => {
+  it('previews parsed nodes without exposing credentials', () => {
     const preview = previewParsedSourceContent(`
 proxies:
   - { name: 'HK 01', type: trojan, server: hk.example.com, port: 443, password: secret }
@@ -60,81 +60,24 @@ proxy-groups:
 `, 'auto')
 
     expect(preview).toMatchObject({
-      detectedFormat: 'mihomo', nodeCount: 1, excludedCount: 0, sourceGroupCount: 1,
-      importedObjects: ['nodes', 'source-groups'],
-      preservedOnly: [],
-      structured: {
-        rules: 0, remoteRuleSets: 0, skippedRules: 0,
-        duplicateRules: 0, duplicateRemoteRuleSets: 0, unmappedTargets: [],
-        conflictingRules: 0, conflictingRemoteRuleSets: 0,
-        hasDns: false, clientSettingKeys: [],
-      },
+      detectedFormat: 'mihomo',
+      nodeCount: 1,
+      excludedCount: 0,
+      nodes: [expect.objectContaining({ name: 'HK 01', protocol: 'trojan', server: 'hk.example.com', port: 443 })],
     })
     expect(preview.nodes[0]).not.toHaveProperty('password')
     expect(JSON.stringify(preview)).not.toContain('secret')
   })
 
-  it('previews safely convertible Clash rules and providers without copying DNS settings', () => {
-    const preview = previewParsedSourceContent(`
-mixed-port: 7890
-dns: { enable: true }
-proxies:
-  - { name: HK, type: trojan, server: hk.example.com, port: 443, password: secret }
-rules:
-  - DOMAIN-SUFFIX,example.com,PROXY
-  - RULE-SET,ads,REJECT
-  - AND,((DOMAIN,a.example),(NETWORK,TCP)),PROXY
-rule-providers:
-  ads: { type: http, behavior: domain, url: https://rules.example/ads.yaml, interval: 86400 }
-`, 'mihomo')
-
-    expect(preview.importedObjects).toEqual(['nodes', 'rules', 'remote-rule-sets'])
-    expect(preview.preservedOnly).toEqual(['rules', 'dns', 'client-settings'])
-    expect(preview.structured).toEqual({
-      rules: 1,
-      remoteRuleSets: 1,
-      skippedRules: 1,
-      duplicateRules: 0,
-      duplicateRemoteRuleSets: 0,
-      conflictingRules: 0,
-      conflictingRemoteRuleSets: 0,
-      unmappedTargets: [],
-      hasDns: true,
-      clientSettingKeys: ['mixed-port'],
-    })
-  })
-
-  it('auto-detects a Clash/Mihomo rules-only document without requiring a proxies section', () => {
-    const preview = previewParsedSourceContent(`
-rules:
-  - DOMAIN-SUFFIX,example.com,PROXY
-  - RULE-SET,ads,REJECT
-rule-providers:
-  ads: { type: http, behavior: domain, url: https://rules.example.com/ads.yaml, interval: 86400 }
-`, 'auto')
-
-    expect(preview).toMatchObject({
-      detectedFormat: 'mihomo',
-      nodeCount: 0,
-      importedObjects: ['rules', 'remote-rule-sets'],
-      structured: { rules: 1, remoteRuleSets: 1 },
-      diff: { nodes: { total: 0 } },
-    })
-  })
-
-  it('caps detailed node diffs while preserving authoritative status counts', () => {
+  it('caps preview node lists at 100 while preserving total nodeCount', () => {
     const proxies = Array.from({ length: 101 }, (_, index) =>
       `  - { name: Node ${index}, type: trojan, server: node-${index}.example.com, port: 443, password: secret }`
     ).join('\n')
     const preview = previewParsedSourceContent(`proxies:\n${proxies}`, 'mihomo')
 
-    expect(preview.diff.nodes).toMatchObject({
-      total: 101,
-      truncated: true,
-      counts: { new: 101, duplicate: 0, conflict: 0, unmapped: 0 },
-    })
-    expect(preview.diff.nodes.items).toHaveLength(100)
-    expect(JSON.stringify(preview.diff)).not.toContain('secret')
+    expect(preview.nodeCount).toBe(101)
+    expect(preview.nodes).toHaveLength(100)
+    expect(JSON.stringify(preview)).not.toContain('secret')
   })
 
   afterEach(() => {
@@ -843,10 +786,7 @@ proxies:
     await expect(deleteSourceById(db, 'source-1', '2026-01-01T00:00:00.000Z')).resolves.toBe(true)
 
     expect(db.operations).toEqual([
-      { operation: 'delete-imported-rules', marker: '[uni-conf:import] source:source-1' },
-      { operation: 'delete-imported-rule-sets', marker: '[uni-conf:import] source:source-1' },
       { operation: 'delete-nodes', sourceId: 'source-1' },
-      { operation: 'undo-import-runs', sourceId: 'source-1' },
       { operation: 'delete-source', sourceId: 'source-1' },
     ])
     expect(ensureZeroSetupDefaults).toHaveBeenCalledWith(db, '2026-01-01T00:00:00.000Z', 'default')
@@ -923,41 +863,6 @@ proxies:
     }))
     expect(db.operations).not.toContainEqual(expect.objectContaining({ operation: 'insert-node' }))
     expect(db.operations).not.toContainEqual(expect.objectContaining({ operation: 'delete-node' }))
-  })
-
-  it('syncs imported upstream source group node ids after subscription refresh', async () => {
-    const db = createRefreshSourceGroupSyncMockDb()
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      headers: { get: () => null },
-      text: async () => `
-proxies:
-  - { name: '🇺🇸 US 01', type: trojan, server: us-new.example.com, port: 443, password: pwd-new }
-  - { name: '🇯🇵 JP 01', type: trojan, server: jp.example.com, port: 443, password: pwd }
-  - { name: 'Disabled 01', type: trojan, server: disabled-new.example.com, port: 443, password: pwd-new }
-proxy-groups:
-  - { name: 'Upstream Auto', type: url-test, proxies: ['🇺🇸 US 01', '🇯🇵 JP 01', 'Disabled 01'] }
-`,
-    })))
-
-    await expect(refreshSourceById(db, 'source-1')).resolves.toMatchObject({
-      success: true,
-      addedCount: 1,
-      updatedCount: 2,
-      removedCount: 0,
-      sourceGroupCount: 1,
-    })
-
-    const collectionUpdate = db.operations.find((item) => item.operation === 'update-collection-node-ids')
-    expect(collectionUpdate).toBeDefined()
-    expect(JSON.parse(String(collectionUpdate?.nodeIds))).toEqual(['node-us', expect.any(String)])
-    expect(JSON.parse(String(collectionUpdate?.nodeIds))).not.toContain('node-disabled')
-    expect(db.operations).not.toContainEqual(expect.objectContaining({
-      operation: 'prepare',
-      sql: expect.stringContaining('collections WHERE notes LIKE'),
-    }))
   })
 
   it('does not reconcile unrelated defaults after a subscription refresh failure', async () => {
@@ -1152,62 +1057,6 @@ proxy-groups:
     expect(ensureZeroSetupDefaults).toHaveBeenCalledWith(db, expect.any(String), 'default')
   })
 
-  it('writes imported rules and remote rule sets in one database batch', async () => {
-    const db = createCreateRefreshMockDb()
-    const response = await sourcesApp.request('/import', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        content: structuredImportConfig(),
-        importStructured: true,
-      }),
-    }, { DB: db })
-    const payload = await response.json() as {
-      data: { structuredImport?: { rules: number; remoteRuleSets: number }; structuredImportError?: string }
-    }
-
-    expect(response.status).toBe(201)
-    expect(payload.data.structuredImport).toMatchObject({ rules: 1, remoteRuleSets: 1 })
-    expect(payload.data.structuredImportError).toBeUndefined()
-    expect(db.batch).toHaveBeenCalledTimes(3)
-    expect(vi.mocked(db.batch).mock.calls[1]![0]).toHaveLength(2)
-    expect(vi.mocked(db.batch).mock.calls[2]![0]).toHaveLength(2)
-  })
-
-  it('keeps the node import result and reports an atomic structured batch failure', async () => {
-    const db = createCreateRefreshMockDb({ structuredBatchError: new Error('simulated D1 batch failure') })
-    const response = await sourcesApp.request('/import', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        content: structuredImportConfig(),
-        importStructured: true,
-      }),
-    }, { DB: db })
-    const payload = await response.json() as {
-      success: boolean
-      data: {
-        refresh?: SourceRefreshResult
-        structuredImport?: unknown
-        structuredImportError?: string
-        importRun?: { status: string; structuredError?: string; canUndo: boolean }
-      }
-    }
-
-    expect(response.status).toBe(201)
-    expect(payload.success).toBe(true)
-    expect(payload.data.refresh).toMatchObject({ success: true, nodeCount: 1 })
-    expect(payload.data.structuredImport).toBeUndefined()
-    expect(payload.data.structuredImportError).toBe('simulated D1 batch failure')
-    expect(payload.data.importRun).toEqual(expect.objectContaining({
-      status: 'partial',
-      structuredError: 'Structured rule import failed',
-      canUndo: true,
-    }))
-    expect(JSON.stringify(payload.data.importRun)).not.toContain('simulated D1 batch failure')
-    expect(db.operations).toContainEqual(expect.objectContaining({ operation: 'insert-node' }))
-  })
-
   it('keeps node and source-summary writes atomic when the node batch fails', async () => {
     const db = createCreateRefreshMockDb({ nodeBatchError: new Error('simulated node batch failure') })
     const response = await sourcesApp.request('/import', {
@@ -1218,15 +1067,14 @@ proxy-groups:
       }),
     }, { DB: db })
     const payload = await response.json() as {
-      data: { refresh?: SourceRefreshResult; refreshError?: string; importRun?: { status: string; refreshError?: string } }
+      data: { refresh?: SourceRefreshResult; refreshError?: string }
     }
 
     expect(response.status).toBe(201)
     expect(payload.data.refresh).toBeUndefined()
     expect(payload.data.refreshError).toBe('simulated node batch failure')
-    expect(payload.data.importRun).toMatchObject({ status: 'partial', refreshError: 'Node parsing or persistence failed' })
     expect(db.operations).not.toContainEqual(expect.objectContaining({ operation: 'insert-node' }))
-    expect(vi.mocked(db.batch).mock.calls[1]![0]).toHaveLength(2)
+    expect(vi.mocked(db.batch).mock.calls[0]![0]).toHaveLength(2)
   })
 
   it('rejects an unknown clipboard node import mode before writing a source', async () => {
@@ -1242,22 +1090,6 @@ proxy-groups:
 
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toEqual({ success: false, error: 'invalid node import mode' })
-    expect(db.operations).not.toContainEqual(expect.objectContaining({ operation: 'insert-source' }))
-  })
-
-  it('rejects invalid structured conflict decisions before writing a source', async () => {
-    const db = createCreateRefreshMockDb()
-    const response = await sourcesApp.request('/import', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        content: 'proxies: []',
-        structuredConflictResolutions: { 'rule:0:DOMAIN|example.com|0': 'overwrite' },
-      }),
-    }, { DB: db })
-
-    expect(response.status).toBe(400)
-    await expect(response.json()).resolves.toEqual({ success: false, error: 'invalid structured conflict resolution value' })
     expect(db.operations).not.toContainEqual(expect.objectContaining({ operation: 'insert-source' }))
   })
 
@@ -1499,127 +1331,6 @@ function createRefreshUpdateMockDb(): D1Database & { operations: Array<Record<st
   } as unknown as D1Database & { operations: Array<Record<string, unknown>> }
 }
 
-function createRefreshSourceGroupSyncMockDb(): D1Database & { operations: Array<Record<string, unknown>> } {
-  const operations: Array<Record<string, unknown>> = []
-  const nodes = [{
-    id: 'node-us',
-    name: '🇺🇸 US 01',
-    enabled: 1,
-    server: 'us-old.example.com',
-    port: 443,
-    protocol: 'trojan',
-    country: 'United States',
-    country_code: 'US',
-    tags: '[]',
-    raw_config: JSON.stringify({ name: '🇺🇸 US 01', type: 'trojan', server: 'us-old.example.com', port: 443, password: 'pwd-old' }),
-    parsed_config: JSON.stringify({ protocol: 'trojan', server: 'us-old.example.com', port: 443, password: 'pwd-old', extra: { password: 'pwd-old' } }),
-  }, {
-    id: 'node-disabled',
-    name: 'Disabled 01',
-    enabled: 0,
-    server: 'disabled.example.com',
-    port: 443,
-    protocol: 'trojan',
-    country: '',
-    country_code: '',
-    tags: '[]',
-    raw_config: JSON.stringify({ name: 'Disabled 01', type: 'trojan', server: 'disabled.example.com', port: 443, password: 'pwd' }),
-    parsed_config: JSON.stringify({ protocol: 'trojan', server: 'disabled.example.com', port: 443, password: 'pwd', extra: { password: 'pwd' } }),
-  }]
-  const collection = {
-    id: 'collection-upstream',
-    node_ids: JSON.stringify(['node-us']),
-    notes: makeSourceNodeGroupMarker('source-1', 'Upstream Auto'),
-  }
-
-  const db = {
-    operations,
-    batch: vi.fn(async (statements: Array<{ run: () => Promise<unknown> }>) => {
-      for (const statement of statements) await statement.run()
-      return []
-    }),
-    prepare: vi.fn((sql: string) => {
-      operations.push({ operation: 'prepare', sql })
-      return {
-      bind: (...args: unknown[]) => ({
-        first: async () => {
-          if (sql.includes('SELECT * FROM sources WHERE id = ?')) {
-            return {
-              id: args[0],
-              type: 'url',
-              refresh_revision: 0,
-              url: 'https://example.com/sub',
-              format: 'auto',
-              user_agent: null,
-            }
-          }
-          return null
-        },
-        all: async () => {
-          if (sql.includes('SELECT id, name, server, port, protocol')) return { results: nodes }
-          if (sql.includes('SELECT COUNT(*) as cnt FROM nodes WHERE source_id = ?')) return { results: [{ cnt: nodes.length }] }
-          if (sql.includes('SELECT id, node_ids, notes, empty_selection FROM collections WHERE workspace_id = ?')) return { results: [collection] }
-          if (sql.includes('SELECT id, name FROM nodes WHERE source_id = ? AND is_manual = 0 AND enabled = 1')) {
-            return { results: nodes.filter(node => node.enabled !== 0).map(node => ({ id: node.id, name: node.name })) }
-          }
-          return { results: [] }
-        },
-        run: async () => {
-          if (sql.includes('INSERT INTO nodes')) {
-            nodes.push({
-              id: String(args[0]),
-              name: String(args[2]),
-              enabled: 1,
-              protocol: String(args[3]),
-              server: String(args[4]),
-              port: Number(args[5]),
-              country: String(args[6] ?? ''),
-              country_code: String(args[7] ?? ''),
-              tags: String(args[8]),
-              raw_config: String(args[9]),
-              parsed_config: String(args[10]),
-            })
-            operations.push({ operation: 'insert-node', id: args[0], name: args[2] })
-          }
-          if (sql.includes('UPDATE nodes SET')) {
-            const node = nodes.find(item => item.id === args[10])
-            if (node) {
-              node.name = String(args[0])
-              node.protocol = String(args[1])
-              node.server = String(args[2])
-              node.port = Number(args[3])
-              node.country = String(args[4] ?? '')
-              node.country_code = String(args[5] ?? '')
-              node.tags = String(args[6])
-              node.raw_config = String(args[7])
-              node.parsed_config = String(args[8])
-            }
-            operations.push({ operation: 'update-node', id: args[10], server: args[2] })
-          }
-          if (sql.includes('UPDATE collections SET node_ids = ?')) {
-            collection.node_ids = String(args[0])
-            operations.push({
-              operation: 'update-collection-node-ids',
-              nodeIds: args[0],
-              id: args[3],
-            })
-          }
-          return { success: true }
-        },
-        raw: async () => [],
-      }),
-      first: async () => null,
-      all: async () => {
-        if (sql.includes('SELECT id, node_ids, notes, empty_selection FROM collections WHERE workspace_id = ?')) return { results: [collection] }
-        return { results: [] }
-      },
-      run: async () => ({ success: true }),
-      raw: async () => [],
-    }}),
-  }
-  return db as unknown as D1Database & { operations: Array<Record<string, unknown>> }
-}
-
 function createDeleteMockDb(hasSource: boolean): D1Database & { operations: Array<Record<string, unknown>> } {
   const operations: Array<Record<string, unknown>> = []
   return {
@@ -1720,20 +1431,8 @@ function createCreateMockDb(): D1Database {
   } as unknown as D1Database
 }
 
-function structuredImportConfig(): string {
-  return `
-proxies:
-  - { name: Node, type: trojan, server: node.example.com, port: 443, password: pwd }
-rules:
-  - DOMAIN-SUFFIX,example.com,PROXY
-  - RULE-SET,ads,REJECT
-rule-providers:
-  ads: { type: http, behavior: domain, url: https://rules.example.com/ads.yaml, interval: 86400 }
-`
-}
-
 function createCreateRefreshMockDb(
-  options: { nodeBatchError?: Error; structuredBatchError?: Error } = {}
+  options: { nodeBatchError?: Error } = {}
 ): D1Database & { operations: Array<Record<string, unknown>> } {
   const operations: Array<Record<string, unknown>> = []
   const inserted: Record<string, unknown> = {}
@@ -1742,8 +1441,7 @@ function createCreateRefreshMockDb(
     operations,
     batch: vi.fn(async (statements: D1PreparedStatement[]) => {
       batchCallCount++
-      if (options.nodeBatchError && batchCallCount === 2) throw options.nodeBatchError
-      if (options.structuredBatchError && batchCallCount === 3) throw options.structuredBatchError
+      if (options.nodeBatchError && batchCallCount === 1) throw options.nodeBatchError
       for (const statement of statements) await statement.run()
       return []
     }),

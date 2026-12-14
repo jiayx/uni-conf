@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import i18n from '@/i18n'
 import { ApiError } from '@/lib/api'
+import { Toaster } from '@/components/ui/Toast/Toaster'
 import { ErrorNotice } from './ErrorNotice'
 
 describe('ErrorNotice', () => {
@@ -53,10 +54,10 @@ describe('ErrorNotice', () => {
       {
         dependencies: [
           {
-            type: 'export-profile',
-            id: 'export-1',
+            type: 'policy-group',
+            id: 'group-1',
             name: 'Mobile',
-            remediation: { target: 'export', id: 'export-1' },
+            remediation: { target: 'groups', id: 'group-1' },
           },
           {
             type: 'rule',
@@ -73,9 +74,9 @@ describe('ErrorNotice', () => {
     expect(screen.getByText('2 blocking references')).toBeInTheDocument()
     expect(screen.getByText('Referenced by: Mobile')).toBeInTheDocument()
     expect(screen.getByText('Referenced by: Work Rule')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open export profiles' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Edit policy group' })).toHaveAttribute(
       'href',
-      '/export?edit=export-1',
+      '/groups?edit=group-1',
     )
     expect(screen.getByRole('link', { name: 'Edit rule' })).toHaveAttribute(
       'href',
@@ -89,13 +90,13 @@ describe('ErrorNotice', () => {
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(
       new Error('permission denied'),
     )
-    render(<MemoryRouter><ErrorNotice error={error} /></MemoryRouter>)
+    render(<MemoryRouter><ErrorNotice error={error} /><Toaster /></MemoryRouter>)
 
     await user.click(screen.getByRole('button', { name: 'Copy diagnostic' }))
 
-    expect(screen.getByRole('alert')).toHaveTextContent(
+    expect(screen.getByText(
       'Could not copy to the clipboard. Check browser permission and try again.',
-    )
+    )).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Copy diagnostic' })).toBeInTheDocument()
     writeText.mockRestore()
   })

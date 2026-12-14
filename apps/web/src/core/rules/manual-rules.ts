@@ -14,13 +14,8 @@ export const MANUAL_RULE_TYPES: RuleType[] = [
   'GEOIP',
   'GEOSITE',
   'PROCESS-NAME',
-  'PROCESS-PATH',
   'PORT',
-  'SRC-PORT',
-  'SRC-IP-CIDR',
-  'PROTOCOL',
-  'NETWORK',
-  'RULE-SET',
+  'MATCH',
 ]
 
 export interface ManualRulesParseResult {
@@ -47,7 +42,7 @@ export function parseManualRulesWithDiagnostics(
   text: string,
   targetGroupId: string,
   groups: Array<{ id: string; name: string }>,
-  startOrder: number
+  startOrder: number,
 ): ManualRulesParseResult {
   const rules: ManualRuleForm[] = []
   const invalidLineNumbers: number[] = []
@@ -82,7 +77,7 @@ function parseManualRuleLineWithIssue(
   line: string,
   fallbackTargetGroupId: string,
   groups: Array<{ id: string; name: string }>,
-  order: number
+  order: number,
 ): ManualRuleLineResult {
   const parts = line.split(',').map(part => part.trim())
   const rawType = parts[0] ?? ''
@@ -91,8 +86,9 @@ function parseManualRuleLineWithIssue(
     return { rule: null, reason: 'unsupported-type', detail: rawType || '—' }
   }
 
-  const payload = parts[1] ?? ''
-  if (!payload) {
+  const isMatch = type === 'MATCH'
+  const payload = isMatch ? '' : (parts[1] ?? '')
+  if (!isMatch && !payload) {
     return { rule: null, reason: 'missing-payload', detail: type }
   }
   const payloadValidation = validateAndNormalizeRulePayload(type, payload)
@@ -100,7 +96,7 @@ function parseManualRuleLineWithIssue(
     return { rule: null, reason: 'invalid-payload', detail: payloadValidation.code }
   }
 
-  const targetIndex = 2
+  const targetIndex = isMatch ? 1 : 2
   const rawTarget = parts[targetIndex] ?? ''
   const targetIsOption = rawTarget.toLowerCase() === 'no-resolve'
   let targetGroupId = fallbackTargetGroupId
@@ -143,7 +139,7 @@ function parseManualRuleLineWithIssue(
 
 export function resolveManualRuleGroupId(
   target: string | undefined,
-  groups: Array<{ id: string; name: string }>
+  groups: Array<{ id: string; name: string }>,
 ): string | undefined {
   if (!target || target.toLowerCase() === 'no-resolve') return undefined
   return groups.find(group => group.id === target || group.name === target)?.id

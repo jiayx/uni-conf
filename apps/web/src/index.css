@@ -1,7 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 :root,
 html[data-theme='light'] {
+  accent-color: var(--color-accent);
   --color-bg: #f4f4f7;
   --color-surface: #ffffff;
   --color-surface-2: #f0f0f5;

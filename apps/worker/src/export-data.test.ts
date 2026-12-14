@@ -1,29 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { ExportConfig, NodeCollection, ProxyNode } from '@uni-conf/types'
+import type { NodeCollection, ProxyNode } from '@uni-conf/types'
 import {
   applyDefaultExportDedup,
   applyExportNodeNames,
   buildCollectionNodeNames,
-  expandReferencedGroupRows,
   filterRowsByTargetGroup,
-  resolveExportGroupRows,
   resolveCollectionScopeIds,
 } from './export-data'
 import { applyCollectionTransforms } from './services/collection-transforms'
-
-const baseConfig: ExportConfig = {
-  id: 'export-1',
-  name: 'Mihomo',
-  format: 'mihomo',
-  token: 'token',
-  enabled: true,
-  includeCollectionIds: [],
-  includeGroupIds: [],
-  includeRuleIds: [],
-  includeRemoteSetIds: [],
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-01T00:00:00.000Z',
-}
 
 const groupRows: Record<string, unknown>[] = [
   {
@@ -53,48 +37,14 @@ const groupRows: Record<string, unknown>[] = [
 ]
 
 describe('export data scoping', () => {
-  it('expands selected groups to include referenced policy groups', () => {
-    const rows = expandReferencedGroupRows(groupRows, ['streaming'])
-
-    expect(rows.map(row => row.id)).toEqual(['streaming', 'proxy', 'us-auto', 'hk-auto'])
-  })
-
-  it('closes over explicitly selected rule targets, remote targets, and the final policy', () => {
-    const allRows = [
-      ...groupRows,
-      { id: 'rules-only', name: 'Rules only', collection_ids: '[]', group_ids: '["us-auto"]' },
-      { id: 'remote-only', name: 'Remote only', collection_ids: '[]', group_ids: '[]' },
-      { id: 'direct', name: 'DIRECT', collection_ids: '[]', group_ids: '[]' },
-      { id: 'unrelated', name: 'Unrelated', collection_ids: '[]', group_ids: '[]' },
-    ]
-    const rows = resolveExportGroupRows(
-      allRows,
-      { ...baseConfig, includeGroupIds: ['streaming'], includeRuleIds: ['rule-1'], includeRemoteSetIds: ['set-1'] },
-      [{ id: 'rule-1', target_group_id: 'rules-only' }],
-      [{ id: 'set-1', target_override_group_id: 'remote-only' }],
-      'direct',
-    )
-
-    expect(rows.map((row) => row.id)).toEqual([
-      'streaming', 'proxy', 'us-auto', 'hk-auto', 'rules-only', 'remote-only', 'direct',
-    ])
-  })
-
   it('uses policy group collections for full client configs', () => {
-    const scopeIds = resolveCollectionScopeIds(
-      {
-        ...baseConfig,
-        includeCollectionIds: ['collection-excluded'],
-      },
-      groupRows
-    )
+    const scopeIds = resolveCollectionScopeIds(groupRows, 'mihomo')
 
     expect(scopeIds).toEqual(['collection-us', 'collection-hk'])
   })
 
   it('uses the default node pool when full client configs include global node outlets', () => {
     const scopeIds = resolveCollectionScopeIds(
-      baseConfig,
       [
         ...groupRows,
         {
@@ -103,37 +53,16 @@ describe('export data scoping', () => {
           collection_ids: '["builtin-default-node-pool"]',
           group_ids: '[]',
         },
-      ]
+      ],
+      'mihomo',
     )
 
     expect(scopeIds).toEqual(['collection-us', 'collection-hk', 'builtin-default-node-pool'])
   })
 
-  it('uses selected node groups for node subscription configs', () => {
-    const scopeIds = resolveCollectionScopeIds(
-      {
-        ...baseConfig,
-        format: 'nodes_raw',
-        includeCollectionIds: ['collection-excluded'],
-      },
-      groupRows
-    )
-
-    expect(scopeIds).toEqual(['collection-excluded'])
-  })
-
-  it('uses requested node subscription format even when the stored config is a full config', () => {
-    const scopeIds = resolveCollectionScopeIds(
-      {
-        ...baseConfig,
-        format: 'mihomo',
-        includeCollectionIds: ['collection-selected'],
-      },
-      groupRows,
-      'nodes_raw'
-    )
-
-    expect(scopeIds).toEqual(['collection-selected'])
+  it('exports all enabled nodes for node subscription formats', () => {
+    expect(resolveCollectionScopeIds(groupRows, 'nodes_raw')).toEqual([])
+    expect(resolveCollectionScopeIds(groupRows, 'nodes_base64')).toEqual([])
   })
 
   it('filters rules and remote rule sets whose target group is not exported', () => {
@@ -144,7 +73,7 @@ describe('export data scoping', () => {
         { id: 'rule-3', targetGroupId: 'streaming' },
         { id: 'rule-4', target_group_id: 'disabled', target_override_group_id: 'proxy' },
       ],
-      new Set(['proxy', 'streaming'])
+      new Set(['proxy', 'streaming']),
     )
 
     expect(filtered.map(row => row.id)).toEqual(['rule-1', 'rule-3', 'rule-4'])
@@ -161,7 +90,7 @@ describe('export data scoping', () => {
         ['source-a', 'Airport A'],
         ['source-b', '机场/B'],
       ]),
-      'smart'
+      'smart',
     )
 
     expect(renamed.map(row => row.name)).toEqual([
@@ -219,22 +148,19 @@ describe('export data scoping', () => {
     expect(rows.map(row => row.id)).toEqual(['node-1', 'node-3'])
   })
 
-  it('applies collection renames before collection dedup so preview and export stay aligned', () => {
+  it('applies collection filters and dedup consistently between preview and export', () => {
     const collection = makeCollection({
       dedup: 'name',
-      renames: [
-        { id: 'strip-number', type: 'regex', pattern: '\\s+0[12]$', replacement: '', enabled: true, order: 0 },
-      ],
       sort: 'manual',
     })
 
     const nodes = applyCollectionTransforms([
       makeNode('node-1', 'HK 01'),
-      makeNode('node-2', 'HK 02'),
+      makeNode('node-2', 'HK 01'),
     ], collection)
 
     expect(nodes.map(node => [node.id, node.name])).toEqual([
-      ['node-1', 'HK'],
+      ['node-1', 'HK 01'],
     ])
   })
 
@@ -271,7 +197,7 @@ describe('export data scoping', () => {
         { id: 'node-b', source_id: 'source-b', name: 'B 01', country_code: 'US', parsed_config: duplicateConfig },
       ]),
       new Map([['source-a', 'Airport A'], ['source-b', 'Airport B']]),
-      'smart'
+      'smart',
     )
 
     expect(exportedRows.map((row) => row.id)).toEqual(['node-a'])
@@ -310,10 +236,8 @@ function makeCollection(patch: Partial<NodeCollection>): NodeCollection {
     sourceIds: [],
     nodeIds: [],
     filters: [],
-    renames: [],
     dedup: 'name',
     sort: 'country',
-    sortCountryOrder: [],
     enabled: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',

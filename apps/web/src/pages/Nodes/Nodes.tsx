@@ -1,6 +1,6 @@
 import { EnabledSwitch } from '@/components/ui/EnabledSwitch/EnabledSwitch'
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
@@ -8,11 +8,15 @@ import { Button } from '@/components/ui/Button/Button'
 import { Badge } from '@/components/ui/Badge/Badge'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { FormSkeleton, TableSkeleton } from '@/components/ui/Skeleton/Skeleton'
+import { SvgIcon } from '@/components/ui/Icons/Icons'
 import { FormModal } from '@/components/ui/Modal/Modal'
 import { BatchSelectionBar } from '@/components/ui/BatchSelectionBar/BatchSelectionBar'
-import { CheckboxField, formFieldStyles, SelectField, TextareaField } from '@/components/ui/FormFields/FormFields'
+import { CheckboxField, SelectField, TextareaField } from '@/components/ui/FormFields/FormFields'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
 import { Input } from '@/components/ui/Input/Input'
+import { toast } from '@/store/toast.store'
 import {
   buildManualNodeParsedConfig,
   compactManualNodeExtra,
@@ -30,7 +34,6 @@ import { useNodesStore } from '@/store/nodes.store'
 import { useSourcesStore } from '@/store/sources.store'
 import { api } from '@/lib/api'
 import {
-  MAINSTREAM_PROXY_PROTOCOLS,
   PROTOCOL_FORM_FIELDS,
   PROXY_PROTOCOL_REGISTRY,
   type ProtocolFieldDefinition,
@@ -50,12 +53,13 @@ import styles from './Nodes.module.css'
 
 const PROTOCOL_COLORS: Record<string, 'purple' | 'info' | 'success' | 'warning' | 'default'> = {
   ss: 'success', vmess: 'info', vless: 'info', trojan: 'warning', hysteria2: 'purple',
-  hy2: 'purple', tuic: 'purple', socks5: 'default', http: 'default',
+  hy2: 'purple', tuic: 'purple', anytls: 'purple', wireguard: 'info', socks5: 'default', http: 'default', https: 'default',
 }
-const PROTOCOL_OPTIONS: ProxyProtocol[] = [...MAINSTREAM_PROXY_PROTOCOLS]
-const COMMON_PROTOCOLS = ['ss', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic'] satisfies ProxyProtocol[]
-const COMMON_PROTOCOL_SET = new Set<ProxyProtocol>(COMMON_PROTOCOLS)
-const OTHER_PROTOCOLS = PROTOCOL_OPTIONS.filter(protocol => !COMMON_PROTOCOL_SET.has(protocol))
+const CORE_PROTOCOLS: ProxyProtocol[] = [
+  'ss', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'socks5', 'http', 'https',
+]
+
+type CreateMode = 'uri' | 'manual'
 
 const EMPTY_FORM = {
   name: '',
@@ -84,6 +88,7 @@ export function Nodes() {
   const [filterStatus, setFilterStatus] = useState('')
   const modal = useFormModal<NodeEditorState, ProxyNode>(createInitialEditor, searchParams.get('create') === '1')
   const { openCreate: openModalCreate, openEdit: openModalEdit, setError: setModalError } = modal
+  const [createMode, setCreateMode] = useState<CreateMode>('uri')
   const [editingRequested, setEditingRequested] = useState(false)
   const [detailLoading, setDetailLoading] = useState(false)
   const rowAction = useRowAction()
@@ -92,11 +97,31 @@ export function Nodes() {
 
   useEffect(() => { void fetchNodes(); void fetchSources() }, [fetchNodes, fetchSources])
   useEffect(() => {
+    if (loadError != null && nodes.length > 0) toast.error(loadError)
+  }, [loadError, nodes.length])
+  useEffect(() => {
     if (searchParams.get('create') !== '1') return
     const nextParams = new URLSearchParams(searchParams)
     nextParams.delete('create')
     setSearchParams(nextParams, { replace: true })
   }, [searchParams, setSearchParams])
+
+  const locale = i18n.resolvedLanguage ?? i18n.language
+  const regionNames = useMemo(() => new Intl.DisplayNames([locale], { type: 'region' }), [locale])
+  const countryOptions = useMemo(
+    () => COUNTRY_FLAG_MAP
+      .map(([flag, country, code]) => ({ code, country, flag, label: `${flag} ${regionNames.of(code) ?? country} (${code})` }))
+      .sort((left, right) => left.label.localeCompare(right.label, locale)),
+    [locale, regionNames],
+  )
+  const countryOptionByCode = useMemo(
+    () => new Map(countryOptions.map(option => [option.code, option])),
+    [countryOptions],
+  )
+  const formatCountryLabel = useCallback(
+    (code: string) => countryOptionByCode.get(code)?.label ?? `${regionNames.of(code) ?? code} (${code})`,
+    [countryOptionByCode, regionNames],
+  )
 
   const sourceNames = new Map(sources.map(source => [source.id, source.name]))
   const sourceEnabled = new Map(sources.map(source => [source.id, source.enabled]))
@@ -131,12 +156,11 @@ export function Nodes() {
     modal.setForm(current => ({ ...current, form: updater(current.form) }))
 
   const protocolFields = PROTOCOL_FORM_FIELDS[form.protocol] as readonly ProtocolFieldDefinition[]
+  const protocolOptions = CORE_PROTOCOLS.includes(form.protocol)
+    ? CORE_PROTOCOLS
+    : [...CORE_PROTOCOLS, form.protocol]
   const detectedCountry = detectCountry(form.name)
-  const locale = i18n.resolvedLanguage ?? i18n.language
-  const regionNames = new Intl.DisplayNames([locale], { type: 'region' })
-  const countryOptions = COUNTRY_FLAG_MAP
-    .map(([flag, country, code]) => ({ code, country, label: `${flag} ${regionNames.of(code) ?? country} (${code})` }))
-    .sort((left, right) => left.label.localeCompare(right.label, locale))
+  const manualNodes = useMemo(() => nodes.filter(node => node.isManual), [nodes])
 
   const resetFilters = () => {
     setSearch('')
@@ -150,12 +174,14 @@ export function Nodes() {
   const openCreate = () => {
     setEditingRequested(false)
     setDetailLoading(false)
+    setCreateMode('uri')
     modal.openCreate()
   }
 
   const openEdit = useCallback(async (summary: ProxyNode) => {
     setEditingRequested(true)
     setDetailLoading(true)
+    setCreateMode('manual')
     openModalCreate()
     let node: ProxyNode
     try {
@@ -191,7 +217,7 @@ export function Nodes() {
     openModalEdit(node, { form: nextForm, uriInput: '' })
   }, [openModalCreate, openModalEdit, setModalError])
 
-  useRequestedEdit(nodes.filter(node => node.isManual), openEdit)
+  useRequestedEdit(manualNodes, openEdit, undefined, loading)
 
   const closeFormModal = () => {
     setEditingRequested(false)
@@ -203,47 +229,82 @@ export function Nodes() {
 
   const handleSave = async () => {
     if (detailLoading || (editingRequested && !modal.editing)) return
-    const uri = uriInput.trim()
-    if (!editingRequested && !uri && (!form.name || !form.server || !form.port)) {
+
+    if (!editingRequested && createMode === 'uri') {
+      const uris = uriInput.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      if (uris.length === 0) {
+        modal.setError(t('nodes.uri_required'))
+        return
+      }
+      modal.setSaving(true)
+      modal.setError(null)
+      try {
+        if (uris.length === 1) {
+          await addNode({ uri: uris[0]! })
+        } else {
+          const results = await Promise.allSettled(uris.map(uri => addNode({ uri })))
+          const failedLines: string[] = []
+          let firstError: unknown = null
+          results.forEach((result, index) => {
+            if (result.status === 'rejected') {
+              failedLines.push(uris[index]!)
+              if (!firstError) firstError = result.reason
+            }
+          })
+          if (failedLines.length > 0) {
+            modal.setField('uriInput', failedLines.join('\n'))
+            modal.setError(firstError instanceof Error
+              ? firstError
+              : new Error(t('nodes.uri_batch_failed', { count: failedLines.length })))
+            return
+          }
+        }
+        modal.setOpen(false)
+        modal.setForm(createInitialEditor())
+      } catch (error) {
+        modal.setError(error)
+      } finally {
+        modal.setSaving(false)
+      }
+      return
+    }
+
+    const trimmedName = form.name.trim()
+    const trimmedServer = form.server.trim()
+    if (!trimmedName || !trimmedServer || !Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
       modal.setError(t('nodes.required_fields'))
       return
     }
     const extra = completeManualNodeExtra(form.protocol, compactManualNodeExtra(form.extra))
-    if (!uri) {
-      const missingFields = getMissingRequiredManualNodeFields(form.protocol, extra)
-      if (missingFields.length > 0) {
-        modal.setError(t('nodes.missing_protocol_fields', { fields: missingFields.join(', ') }))
-        return
-      }
+    const missingFields = getMissingRequiredManualNodeFields(form.protocol, extra)
+    if (missingFields.length > 0) {
+      modal.setError(t('nodes.missing_protocol_fields', { fields: missingFields.join(', ') }))
+      return
     }
     modal.setSaving(true)
     modal.setError(null)
     try {
-      if (!editingRequested && uri) {
-        await addNode({ uri })
-      } else {
-        const selectedCountry = countryOptions.find(option => option.code === form.countryCode)
-        const country = selectedCountry
-          ? { country: selectedCountry.country, countryCode: selectedCountry.code }
-          : detectedCountry
-        const payload = {
-          ...(modal.editing ? { sourceId: modal.editing.sourceId } : {}),
-          name: form.name,
-          protocol: form.protocol,
-          server: form.server,
-          port: form.port,
-          country: country?.country ?? '',
-          countryCode: country?.countryCode ?? '',
-          enabled: form.enabled,
-          tags: modal.editing?.tags ?? [],
-          notes: form.notes.trim(),
-          rawConfig: extra,
-          parsedConfig: buildManualNodeParsedConfig(form.protocol, form.server, form.port, extra, modal.editing?.parsedConfig),
-          isManual: true,
-        }
-        if (modal.editing) await updateNode(modal.editing.id, payload)
-        else await addNode(payload)
+      const selectedCountry = countryOptions.find(option => option.code === form.countryCode)
+      const country = selectedCountry
+        ? { country: selectedCountry.country, countryCode: selectedCountry.code }
+        : detectedCountry
+      const payload = {
+        ...(modal.editing ? { sourceId: modal.editing.sourceId } : {}),
+        name: trimmedName,
+        protocol: form.protocol,
+        server: trimmedServer,
+        port: form.port,
+        country: country?.country ?? '',
+        countryCode: country?.countryCode ?? '',
+        enabled: form.enabled,
+        tags: modal.editing?.tags ?? [],
+        notes: form.notes.trim(),
+        rawConfig: extra,
+        parsedConfig: buildManualNodeParsedConfig(form.protocol, trimmedServer, form.port, extra, modal.editing?.parsedConfig),
+        isManual: true,
       }
+      if (modal.editing) await updateNode(modal.editing.id, payload)
+      else await addNode(payload)
       setEditingRequested(false)
       modal.setOpen(false)
       modal.setEditing(null)
@@ -270,12 +331,11 @@ export function Nodes() {
 
   const handleCopyUri = async (node: ProxyNode) => {
     setCopyingNodeId(node.id)
-    rowAction.setError(null)
     try {
       const { uri } = await api.nodes.getUri(node.id)
-      if (!(await copy(uri, node.id))) throw new Error(t('common.clipboard_copy_failed'))
+      await copy(uri, node.id)
     } catch (error) {
-      rowAction.setError(error)
+      toast.error(error)
     } finally {
       setCopyingNodeId(current => (current === node.id ? null : current))
     }
@@ -293,8 +353,6 @@ export function Nodes() {
         description={t('nodes.count_summary', { shown: filtered.length, total: nodes.length })}
         actions={<Button onClick={openCreate}>{t('nodes.add_manual')}</Button>}
       />
-      {loadError != null && <ErrorNotice error={loadError} className={tableStyles.bulkError} />}
-      {rowAction.error != null && <ErrorNotice error={rowAction.error} className={tableStyles.bulkError} />}
 
       <div className={`${tableStyles.filters} ${styles.filters}`}>
         <input
@@ -310,7 +368,7 @@ export function Nodes() {
         </select>
         <select aria-label={t('nodes.country')} className={tableStyles.filterSelect} value={filterCountry} onChange={e => { setFilterCountry(e.target.value); selection.clear() }}>
           <option value="">{t('nodes.all_countries')}</option>
-          {countries.map(c => <option key={c} value={c}>{c}</option>)}
+          {countries.map(c => <option key={c} value={c}>{formatCountryLabel(c)}</option>)}
         </select>
         <select aria-label={t('nodes.source')} className={tableStyles.filterSelect} value={filterSource} onChange={e => { setFilterSource(e.target.value); selection.clear() }}>
           <option value="">{t('nodes.all_sources')}</option>
@@ -341,7 +399,9 @@ export function Nodes() {
       />
 
       {loading && nodes.length === 0 ? (
-        <div className={pageStyles.loading}>{t('common.loading')}</div>
+        <TableSkeleton rows={6} cols={6} />
+      ) : loadError != null && nodes.length === 0 ? (
+        <LoadErrorState error={loadError} onRetry={() => void fetchNodes()} />
       ) : nodes.length === 0 ? (
         <EmptyState title={t('nodes.empty_title')} description={t('nodes.empty_description')} />
       ) : filtered.length === 0 ? (
@@ -369,7 +429,9 @@ export function Nodes() {
             <tbody>
               {filtered.map(node => {
                 const disabledBySource = node.enabled && isDisabledBySource(node)
-                const rowBusy = rowAction.busyId === `toggle:${node.id}` || rowAction.busyId === `delete:${node.id}`
+                const toggling = rowAction.isBusy(`toggle:${node.id}`)
+                const deleting = rowAction.isBusy(`delete:${node.id}`)
+                const rowBusy = toggling || deleting
                 const copied = isCopied(node.id)
                 return (
                   <tr key={node.id} className={tableStyles.row}>
@@ -387,7 +449,7 @@ export function Nodes() {
                       <Badge variant={PROTOCOL_COLORS[node.protocol] ?? 'default'}>{node.protocol.toUpperCase()}</Badge>
                     </td>
                     <td className={styles.server} data-label={t('nodes.server')}>{node.server}:{node.port}</td>
-                    <td data-label={t('nodes.country')}>{node.countryCode ?? '—'}</td>
+                    <td data-label={t('nodes.country')}>{node.countryCode ? formatCountryLabel(node.countryCode) : '—'}</td>
                     <td data-label={t('nodes.source')}>{getNodeSourceName(node)}</td>
                     <td data-label={t('common.status')}>
                       {disabledBySource ? (
@@ -399,7 +461,7 @@ export function Nodes() {
                         <EnabledSwitch
                           checked={node.enabled}
                           aria-label={node.name}
-                          loading={rowAction.busyId === `toggle:${node.id}`}
+                          loading={toggling}
                           disabled={rowBusy}
                           onClick={() => void rowAction.run(`toggle:${node.id}`, () => updateNode(node.id, { enabled: !node.enabled }))}
                         />
@@ -421,7 +483,7 @@ export function Nodes() {
                           <IconActionButton
                             action="delete"
                             className={styles.rowActionButton}
-                            loading={rowAction.busyId === `delete:${node.id}`}
+                            loading={deleting}
                             disabled={rowBusy}
                             aria-label={t('nodes.delete_node', { name: node.name })}
                             onClick={() => void handleDelete(node)}
@@ -447,11 +509,33 @@ export function Nodes() {
         saveDisabled={detailLoading || (editingRequested && !modal.editing)}
         title={editingRequested ? t('nodes.edit_manual') : t('nodes.add_manual')}
       >
-        {modal.error != null && <ErrorNotice error={modal.error} className={formFieldStyles.formError} />}
-        {detailLoading && <div className={pageStyles.loading}>{t('common.loading')}</div>}
+        {modal.error != null && <ErrorNotice error={modal.error} />}
+        {detailLoading && <FormSkeleton fields={4} />}
         {!detailLoading && (!editingRequested || modal.editing) && (
           <>
             {!editingRequested && (
+              <div className={styles.modeTabs} role="tablist" aria-label={t('nodes.add_manual')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === 'uri'}
+                  className={`${styles.modeTab} ${createMode === 'uri' ? styles.modeTabActive : ''}`}
+                  onClick={() => { setCreateMode('uri'); modal.setError(null) }}
+                >
+                  {t('nodes.mode_uri')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === 'manual'}
+                  className={`${styles.modeTab} ${createMode === 'manual' ? styles.modeTabActive : ''}`}
+                  onClick={() => { setCreateMode('manual'); modal.setError(null) }}
+                >
+                  {t('nodes.mode_manual')}
+                </button>
+              </div>
+            )}
+            {!editingRequested && createMode === 'uri' ? (
               <div className={styles.uriSection}>
                 <TextareaField
                   id="manual-node-uri"
@@ -460,55 +544,50 @@ export function Nodes() {
                   value={uriInput}
                   onChange={e => modal.setField('uriInput', e.target.value)}
                   placeholder={MANUAL_NODE_URI_PLACEHOLDER}
-                  rows={4}
+                  rows={6}
                   hint={t('nodes.uri_hint')}
                 />
-                <div className={styles.divider}><span>{t('nodes.manual_fields')}</span></div>
               </div>
+            ) : (
+              <>
+                <Input label={t('common.name')} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+                <SelectField
+                  id="manual-node-protocol"
+                  label={t('nodes.protocol')}
+                  hint={t('nodes.protocol_picker_hint')}
+                  value={form.protocol}
+                  onChange={e => setForm(f => ({ ...f, protocol: e.target.value as ProxyProtocol, extra: {} }))}
+                  options={protocolOptions.map(p => ({ value: p, label: PROXY_PROTOCOL_REGISTRY[p].label }))}
+                />
+                <Input label={t('nodes.server')} value={form.server} onChange={e => setForm(f => ({ ...f, server: e.target.value }))} />
+                <Input label={t('nodes.port')} type="number" min="1" max="65535" value={form.port} onChange={e => setForm(f => ({ ...f, port: Number(e.target.value) }))} />
+                {protocolFields.length > 0 && (
+                  <ProtocolFieldsEditor
+                    fields={protocolFields}
+                    values={form.extra}
+                    onChange={(key, value) => setForm(f => ({ ...f, extra: { ...f.extra, [key]: value } }))}
+                  />
+                )}
+                <SelectField
+                  id="manual-node-country"
+                  label={t('nodes.country')}
+                  hint={t('nodes.country_hint')}
+                  value={form.countryCode}
+                  onChange={e => setForm(f => ({ ...f, countryCode: e.target.value }))}
+                >
+                  <option value="">
+                    {detectedCountry
+                      ? t('nodes.country_auto_detected', {
+                          country: `${regionNames.of(detectedCountry.countryCode) ?? detectedCountry.country} (${detectedCountry.countryCode})`,
+                        })
+                      : t('nodes.country_auto')}
+                  </option>
+                  {countryOptions.map(opt => <option key={opt.code} value={opt.code}>{opt.label}</option>)}
+                </SelectField>
+                <Input label={t('common.notes')} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+                <CheckboxField label={t('common.enabled')} checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
+              </>
             )}
-            <Input label={t('common.name')} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
-            <SelectField
-              id="manual-node-protocol"
-              label={t('nodes.protocol')}
-              hint={t('nodes.protocol_picker_hint')}
-              value={form.protocol}
-              onChange={e => setForm(f => ({ ...f, protocol: e.target.value as ProxyProtocol, extra: {} }))}
-            >
-              <optgroup label={t('nodes.common_protocols')}>
-                {COMMON_PROTOCOLS.map(p => <option key={p} value={p}>{PROXY_PROTOCOL_REGISTRY[p].label}</option>)}
-              </optgroup>
-              <optgroup label={t('nodes.other_protocols')}>
-                {OTHER_PROTOCOLS.map(p => <option key={p} value={p}>{PROXY_PROTOCOL_REGISTRY[p].label}</option>)}
-              </optgroup>
-            </SelectField>
-            <Input label={t('nodes.server')} value={form.server} onChange={e => setForm(f => ({ ...f, server: e.target.value }))} />
-            <Input label={t('nodes.port')} type="number" min="1" max="65535" value={form.port} onChange={e => setForm(f => ({ ...f, port: Number(e.target.value) }))} />
-            {protocolFields.length > 0 && (
-              <ProtocolFieldsEditor
-                protocol={form.protocol}
-                fields={protocolFields}
-                values={form.extra}
-                onChange={(key, value) => setForm(f => ({ ...f, extra: { ...f.extra, [key]: value } }))}
-              />
-            )}
-            <SelectField
-              id="manual-node-country"
-              label={t('nodes.country')}
-              hint={t('nodes.country_hint')}
-              value={form.countryCode}
-              onChange={e => setForm(f => ({ ...f, countryCode: e.target.value }))}
-            >
-              <option value="">
-                {detectedCountry
-                  ? t('nodes.country_auto_detected', {
-                      country: `${regionNames.of(detectedCountry.countryCode) ?? detectedCountry.country} (${detectedCountry.countryCode})`,
-                    })
-                  : t('nodes.country_auto')}
-              </option>
-              {countryOptions.map(opt => <option key={opt.code} value={opt.code}>{opt.label}</option>)}
-            </SelectField>
-            <Input label={t('common.notes')} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
-            <CheckboxField label={t('common.enabled')} checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
           </>
         )}
       </FormModal>
@@ -580,7 +659,7 @@ function ProtocolFieldInput({
           aria-pressed={secretVisible}
           onClick={() => setSecretVisible(visible => !visible)}
         >
-          <SecretVisibilityIcon visible={secretVisible} />
+          <SvgIcon name={secretVisible ? 'eyeOff' : 'eye'} size={15} />
         </button>
       ) : undefined}
       onChange={e => {
@@ -592,70 +671,15 @@ function ProtocolFieldInput({
   )
 }
 
-const ANYTLS_SECTIONS = [
-  { titleKey: 'nodes.authentication', gridClass: null, fields: [{ key: 'password' }] },
-  {
-    titleKey: 'nodes.tls_identity',
-    hintKey: 'nodes.anytls_tls_required',
-    gridClass: 'protocolSectionGrid' as const,
-    fields: [{ key: 'sni' }, { key: 'clientFingerprint' }, { key: 'alpn', wide: true }],
-  },
-  {
-    titleKey: 'nodes.connection_options',
-    gridClass: 'protocolToggleGrid' as const,
-    fields: [{ key: 'udp' }, { key: 'blockQuic' }, { key: 'skipCertVerify' }],
-  },
-] as const
-
 function ProtocolFieldsEditor({
-  protocol,
   fields,
   values,
   onChange,
 }: {
-  protocol: ProxyProtocol
   fields: readonly ProtocolFieldDefinition[]
   values: Record<string, ManualNodeExtraValue>
   onChange: (key: string, value: ManualNodeExtraValue) => void
 }) {
-  const { t } = useTranslation()
-  const fieldMap = new Map(fields.map(field => [field.key, field]))
-  const renderField = (key: string, className?: string) => {
-    const field = fieldMap.get(key)
-    if (!field) return null
-    return (
-      <div key={field.key} className={className}>
-        <ProtocolFieldInput
-          field={field}
-          value={values[field.key] ?? field.defaultValue ?? (field.type === 'boolean' && !field.allowUnset ? false : '')}
-          onChange={value => onChange(field.key, value)}
-        />
-      </div>
-    )
-  }
-
-  if (protocol === 'anytls') {
-    return (
-      <div className={styles.anytlsFields}>
-        {ANYTLS_SECTIONS.map(section => {
-          const content = section.fields.map(item =>
-            renderField(item.key, 'wide' in item && item.wide ? styles.protocolFieldWide : undefined),
-          )
-          return (
-            <fieldset key={section.titleKey} className={styles.protocolSection}>
-              <legend className="sr-only">{t(section.titleKey)}</legend>
-              <div className={styles.protocolSectionTitle} aria-hidden="true"><span>{t(section.titleKey)}</span></div>
-              {'hintKey' in section && section.hintKey && (
-                <div className={styles.protocolSectionHint}>{t(section.hintKey)}</div>
-              )}
-              {section.gridClass ? <div className={styles[section.gridClass]}>{content}</div> : content}
-            </fieldset>
-          )
-        })}
-      </div>
-    )
-  }
-
   return (
     <div className={styles.protocolFields}>
       {fields.map(field => (
@@ -667,25 +691,5 @@ function ProtocolFieldsEditor({
         />
       ))}
     </div>
-  )
-}
-
-function SecretVisibilityIcon({ visible }: { visible: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {visible ? (
-        <>
-          <path d="m3 3 18 18" />
-          <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
-          <path d="M9.9 4.2A10.5 10.5 0 0 1 12 4c5.5 0 9 5 9 5a15.7 15.7 0 0 1-2.1 2.7" />
-          <path d="M6.6 6.6C4.4 8 3 10 3 10s3.5 5 9 5c1 0 2-.2 2.9-.5" />
-        </>
-      ) : (
-        <>
-          <path d="M3 12s3.5-5 9-5 9 5 9 5-3.5 5-9 5-9-5-9-5Z" />
-          <circle cx="12" cy="12" r="2" />
-        </>
-      )}
-    </svg>
   )
 }

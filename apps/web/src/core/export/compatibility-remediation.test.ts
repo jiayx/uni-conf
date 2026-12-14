@@ -12,20 +12,6 @@ describe('compatibilityRemediationAction', () => {
     })
   })
 
-  it('links a rule-set conversion problem to the exact native-source field', () => {
-    expect(compatibilityRemediationAction({
-      client: 'singbox', level: 'unsupported', message: 'x', messageEn: 'x',
-      remediation: {
-        target: 'remote-rule-sets',
-        id: 'set/a b',
-        sourceOverrideTarget: 'singbox',
-      },
-    })).toEqual({
-      to: '/remote-rule-sets?edit=set%2Fa%20b&nativeSource=singbox',
-      labelKey: 'preview.fix_remote_rule_sets',
-    })
-  })
-
   it('links settings remediation to the exact section', () => {
     expect(compatibilityRemediationAction({
       client: 'surge', level: 'partial', message: 'x', messageEn: 'x',

@@ -13,7 +13,6 @@ import type {
   ExportNodeNamingMode,
   Language,
   RoutingPolicyScenarioId,
-  RuleSetConversionPolicy,
   ThemePreference,
   UnmatchedTrafficPolicy,
 } from '@uni-conf/types'
@@ -30,7 +29,6 @@ export const SETTINGS_ENUMS = {
     'source_region_sequence',
     'smart',
   ]),
-  ruleSetConversionPolicy: new Set<RuleSetConversionPolicy>(['compatible', 'strict']),
 } as const
 
 const DEFAULT_AUTO_NODE_GROUP_TYPES: AutoNodeGroupType[] = ['url-test']
@@ -53,8 +51,6 @@ export async function getAppSettings(
     routingOutletPreferences: normalizeOptionalStringMap(row.routing_outlet_preferences),
     exportNodeNamingMode: normalizeExportNodeNamingMode(row.export_node_naming_mode),
     dnsRealIpDomains: normalizeDnsRealIpDomains(row.dns_real_ip_domains),
-    showCompatibilityWarnings: normalizeBooleanDefault(row.show_compatibility_warnings, true),
-    ruleSetConversionPolicy: normalizeRuleSetConversionPolicy(row.rule_set_conversion_policy),
     enableAutoRefresh: normalizeBooleanDefault(row.enable_auto_refresh, true),
     autoRefreshInterval: normalizePositiveInteger(
       row.auto_refresh_interval,
@@ -77,8 +73,6 @@ export const normalizeUnmatchedTrafficPolicy = (value: unknown): UnmatchedTraffi
   normalizeEnum(value, SETTINGS_ENUMS.unmatchedTrafficPolicy, 'proxy')
 export const normalizeExportNodeNamingMode = (value: unknown): ExportNodeNamingMode =>
   normalizeEnum(value, SETTINGS_ENUMS.exportNodeNamingMode, 'smart')
-export const normalizeRuleSetConversionPolicy = (value: unknown): RuleSetConversionPolicy =>
-  normalizeEnum(value, SETTINGS_ENUMS.ruleSetConversionPolicy, 'compatible')
 
 export function normalizeRoutingPolicyScenarios(value: unknown): RoutingPolicyScenarioId[] {
   const rawItems = parseArrayValue(value)

@@ -250,8 +250,6 @@ describe('routing policy group sync', () => {
         'CRYPTO',
         'BROKER',
         'APPLE',
-        'MICROSOFT',
-        'GOOGLE',
       ],
     ],
   ] as const)('resolves the %s scenario selection with foundation outlets', (scenarioIds, groupNames) => {

@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from '@/i18n'
 import { Button } from '../Button/Button'
-import { Modal, ModalClose } from './Modal'
+import { FormModal, Modal, ModalClose } from './Modal'
 
 function DirtyModalHarness() {
   const [open, setOpen] = useState(true)
@@ -48,5 +48,20 @@ describe('Modal dirty close confirmation', () => {
     expect(within(editor).getByRole('alert')).toBeInTheDocument()
     await user.click(within(editor).getByRole('button', { name: 'Discard changes' }))
     expect(screen.queryByRole('dialog', { name: 'Editor' })).not.toBeInTheDocument()
+  })
+
+  it('submits FormModal on Enter and preserves autoFocus on inputs', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    render(
+      <FormModal open onClose={vi.fn()} onSave={onSave} title="Quick Form">
+        <input aria-label="Title" autoFocus defaultValue="hello" />
+      </FormModal>,
+    )
+
+    const input = screen.getByRole('textbox', { name: 'Title' })
+    expect(input).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onSave).toHaveBeenCalledOnce()
   })
 })

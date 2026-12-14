@@ -41,10 +41,8 @@ const nodeRemediation = (node: { id?: string; isManual?: boolean; sourceId?: str
 export function resolveExportWarnings(
   data: ExportData,
   format: ExportFormat,
-  options: { showCompatibilityWarnings: boolean },
 ): CompatibilityWarning[] {
-  const readiness = validateExportReadiness(data, format)
-  return options.showCompatibilityWarnings ? [...readiness, ...validateExportCompatibility(data, format)] : readiness
+  return [...validateExportReadiness(data, format), ...validateExportCompatibility(data, format)]
 }
 
 function validateExportReadiness(data: ExportData, format: ExportFormat): CompatibilityWarning[] {

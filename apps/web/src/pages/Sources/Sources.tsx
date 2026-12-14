@@ -1,6 +1,6 @@
 import { EnabledSwitch } from '@/components/ui/EnabledSwitch/EnabledSwitch'
 import { IconActionButton } from '@/components/ui/IconActionButton/IconActionButton'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 import { PageHeader } from '@/components/layout/PageHeader/PageHeader'
@@ -11,10 +11,11 @@ import { Badge } from '@/components/ui/Badge/Badge'
 import { Card } from '@/components/ui/Card/Card'
 import { EmptyState } from '@/components/ui/EmptyState/EmptyState'
 import { ErrorNotice } from '@/components/ui/ErrorNotice/ErrorNotice'
+import { LoadErrorState } from '@/components/ui/LoadErrorState/LoadErrorState'
+import { CardGridSkeleton } from '@/components/ui/Skeleton/Skeleton'
 import {
   AdvancedDetails,
   CheckboxField,
-  formFieldStyles,
   SelectField,
   TextareaField,
 } from '@/components/ui/FormFields/FormFields'
@@ -27,6 +28,7 @@ import { shouldRefreshSourceAfterUpdate } from '@/core/sources/source-refresh'
 import { maskSubscriptionUrl } from '@/core/sources/source-url-privacy'
 import { parseSubscriptionUrls } from '@/core/sources/subscription-urls'
 import { useSourcesStore } from '@/store/sources.store'
+import { toast } from '@/store/toast.store'
 import { api, ApiError } from '@/lib/api'
 import { useFormModal } from '@/core/hooks/useFormModal'
 import { useRowAction } from '@/core/hooks/useRowAction'
@@ -34,14 +36,7 @@ import { useSetToggle } from '@/core/hooks/useSetToggle'
 import { useRequestedEdit } from '@/core/navigation/use-requested-edit'
 import { formValuesEqual, useUnsavedChangesGuard } from '@/core/forms/use-unsaved-changes'
 import { getSubscriptionUrlName, MAX_SOURCE_CONTENT_BYTES, SOURCE_FORMATS } from '@uni-conf/shared'
-import type {
-  ProxySource,
-  SourceFormat,
-  SourceImportConflictResolution,
-  SourceImportDiffSection,
-  SourceImportPreview,
-  SourceImportRun,
-} from '@uni-conf/types'
+import type { ProxySource, SourceFormat, SourceImportPreview } from '@uni-conf/types'
 import pageStyles from '@/styles/page.module.css'
 import styles from './Sources.module.css'
 
@@ -112,37 +107,39 @@ export function Sources() {
   const [searchParams, setSearchParams] = useSearchParams()
   const confirmAction = useConfirmDialog()
   const {
-    sources, loading, error: loadError, refreshResults, refreshErrors,
+    sources, loading, error: loadError, refreshErrors,
     fetchSources, addSource, importSource, updateSource, deleteSource, refreshSource,
   } = useSourcesStore()
 
   const sourceModal = useFormModal<SourceForm, ProxySource>(createEmptySourceForm)
   const { openEdit: openSourceModalEdit } = sourceModal
   const rowAction = useRowAction()
-  const { setError: setRowActionError } = rowAction
   const [revealedSourceIds, toggleSourceUrl, setRevealedSourceIds] = useSetToggle<string>()
+  const [refreshingAll, setRefreshingAll] = useState(false)
 
   const [showImportModal, setShowImportModal] = useState(false)
   const [importForm, setImportForm] = useState<ImportForm>(EMPTY_IMPORT_FORM)
   const [initialImportForm, setInitialImportForm] = useState<ImportForm>(EMPTY_IMPORT_FORM)
   const [importError, setImportError] = useState<unknown | null>(null)
   const [importPreview, setImportPreview] = useState<SourceImportPreview | null>(null)
-  const [conflictResolutions, setConflictResolutions] = useState<Record<string, SourceImportConflictResolution>>({})
   const [importing, setImporting] = useState(false)
-  const [importNotice, setImportNotice] = useState<{ kind: 'success' | 'warning'; message: string } | null>(null)
-  const [importRuns, setImportRuns] = useState<SourceImportRun[]>([])
-  const [retryState, setRetryState] = useState<{ kind: 'nodes' | 'structured'; run: SourceImportRun } | null>(null)
   const importFileInputRef = useRef<HTMLInputElement>(null)
 
-  const importFormDirty = showImportModal && (
-    !formValuesEqual(importForm, initialImportForm) || Object.keys(conflictResolutions).length > 0
-  )
+  const importFormDirty = showImportModal && !formValuesEqual(importForm, initialImportForm)
   useUnsavedChangesGuard(importFormDirty)
 
   const canAddSources = parseSubscriptionUrls(sourceModal.form.url).length > 0
   const refreshAttentionMode = searchParams.get('attention') === 'refresh'
   const refreshFailureSources = sources.filter(source => Boolean(refreshErrors[source.id] || source.lastRefreshError))
   const visibleSources = refreshAttentionMode ? refreshFailureSources : sources
+  const enabledUrlSources = useMemo(
+    () => sources.filter(source => source.type === 'url' && source.enabled),
+    [sources],
+  )
+  const editableUrlSources = useMemo(
+    () => sources.filter(source => source.type === 'url'),
+    [sources],
+  )
 
   const clearRefreshAttentionFilter = () => {
     const nextParams = new URLSearchParams(searchParams)
@@ -152,8 +149,11 @@ export function Sources() {
 
   useEffect(() => {
     void fetchSources()
-    void api.sources.listImports().then(setImportRuns).catch(setRowActionError)
-  }, [fetchSources, setRowActionError])
+  }, [fetchSources])
+
+  useEffect(() => {
+    if (loadError != null && sources.length > 0) toast.error(loadError)
+  }, [loadError, sources.length])
 
   const handleEdit = useCallback((source: ProxySource) => {
     const isPreset = USER_AGENT_OPTIONS.some(opt => opt.value === source.userAgent)
@@ -169,14 +169,41 @@ export function Sources() {
     })
   }, [openSourceModalEdit])
 
-  useRequestedEdit(sources.filter(source => source.type === 'url'), handleEdit)
+  useRequestedEdit(editableUrlSources, handleEdit, undefined, loading)
 
-  const handleRefresh = (id: string) => rowAction.run(`refresh:${id}`, async () => { await refreshSource(id) })
+  const handleRefresh = (id: string) => rowAction.run(`refresh:${id}`, async () => {
+    const result = await refreshSource(id)
+    toast.success(t('sources.refresh_success', {
+      count: result.nodeCount,
+      added: result.addedCount,
+      updated: result.updatedCount ?? 0,
+      removed: result.removedCount,
+    }))
+  })
+
+  const handleRefreshAll = async () => {
+    if (enabledUrlSources.length === 0 || refreshingAll) return
+    setRefreshingAll(true)
+    try {
+      const results = await Promise.allSettled(enabledUrlSources.map(source => refreshSource(source.id)))
+      const succeeded = results.filter(r => r.status === 'fulfilled').length
+      const failed = results.length - succeeded
+      if (failed === 0) {
+        toast.success(t('sources.refresh_all_success', { count: succeeded }))
+      } else if (succeeded === 0) {
+        toast.error(t('sources.refresh_all_failed', { count: failed }))
+      } else {
+        toast.warning(t('sources.refresh_all_partial', { succeeded, failed }))
+      }
+    } finally {
+      setRefreshingAll(false)
+    }
+  }
 
   const handleSaveSource = async () => {
     const { form, editing } = sourceModal
     if (editing) {
-      if (!form.url) { sourceModal.setError(t('sources.url_required')); return }
+      if (!form.url.trim()) { sourceModal.setError(t('sources.url_required')); return }
       sourceModal.setError(null)
       sourceModal.setSaving(true)
       const update = {
@@ -190,7 +217,17 @@ export function Sources() {
       try {
         const shouldRefresh = shouldRefreshSourceAfterUpdate(editing, update)
         await updateSource(editing.id, update)
-        if (shouldRefresh) await handleRefresh(editing.id)
+        if (shouldRefresh) {
+          try {
+            await refreshSource(editing.id)
+          } catch (refreshError) {
+            sourceModal.setError(withContextMessage(
+              refreshError,
+              `${t('sources.refresh_failed')}: ${(refreshError as Error).message}`,
+            ))
+            return
+          }
+        }
         sourceModal.setOpen(false)
         sourceModal.setEditing(null)
         sourceModal.setForm(createEmptySourceForm())
@@ -252,12 +289,11 @@ export function Sources() {
     if (!isImportContentWithinSizeLimit(text)) { rejectTooLarge(); return }
     setImportError(null)
     setImportPreview(null)
-    setConflictResolutions({})
     setImportForm(f => ({ ...f, content: text, name: f.name || file.name.replace(/\.[^.]+$/, '') }))
     if (importFileInputRef.current) importFileInputRef.current.value = ''
   }
 
-  const handleImport = async () => {
+  const handleImportPreview = async () => {
     if (!isImportContentValid(importForm.content)) { setImportError(t('sources.import_content_required')); return }
     if (!isImportContentWithinSizeLimit(importForm.content)) {
       setImportError(t('sources.import_content_too_large', { size: MAX_SOURCE_CONTENT_BYTES / 1024 / 1024 }))
@@ -270,7 +306,6 @@ export function Sources() {
         ...importForm,
         name: importForm.name.trim() || t('sources.import_default_name'),
       })))
-      setConflictResolutions({})
     } catch (e) {
       setImportError(e)
     } finally {
@@ -282,93 +317,26 @@ export function Sources() {
     setShowImportModal(false)
     setImportError(null)
     setImportPreview(null)
-    setConflictResolutions({})
-    setRetryState(null)
     setImportForm(EMPTY_IMPORT_FORM)
     setInitialImportForm(EMPTY_IMPORT_FORM)
   }
 
   const confirmImport = async () => {
     setImportError(null)
-    setImportNotice(null)
     setImporting(true)
     try {
       const result = await importSource(buildImportSourcePayload({
         ...importForm,
         name: importForm.name.trim() || t('sources.import_default_name'),
-        importStructured: true,
-        structuredConflictResolutions: conflictResolutions,
       }))
-      const warnings = [
-        result.refreshError ? `${t('sources.refresh_failed')}: ${result.refreshError}` : '',
-        result.structuredImportError ? t('sources.structured_import_failed', { error: result.structuredImportError }) : '',
-      ].filter(Boolean)
-      setImportNotice(warnings.length > 0
-        ? { kind: 'warning', message: warnings.join(' ') }
-        : { kind: 'success', message: t('sources.import_success') })
-      if (result.importRun) {
-        setImportRuns(runs => [result.importRun!, ...runs.filter(run => run.id !== result.importRun!.id)])
+      if (result.refreshError) {
+        toast.warning(`${t('sources.refresh_failed')}: ${result.refreshError}`)
+      } else {
+        toast.success(t('sources.import_success'))
       }
       closeImportModal()
     } catch (e) {
       setImportError(e)
-    } finally {
-      setImporting(false)
-    }
-  }
-
-  const handleUndoImport = async (run: SourceImportRun) => {
-    if (!run.canUndo || !(await confirmAction({
-      description: t('sources.import_history_undo_confirm', { name: run.sourceName }),
-      confirmLabel: t('common.confirm'),
-      danger: true,
-    }))) return
-    await rowAction.run(`undo:${run.id}`, async () => {
-      try {
-        const updated = await api.sources.undoImport(run.id)
-        setImportRuns(runs => runs.map(item => (item.id === updated.id ? updated : item)))
-        await fetchSources()
-        setImportNotice({ kind: 'success', message: t('sources.import_history_undo_success') })
-      } catch (error) {
-        setImportNotice({ kind: 'warning', message: t('sources.import_history_undo_failed', { error: (error as Error).message }) })
-      }
-    })
-  }
-
-  const handlePreviewRetry = async (kind: 'nodes' | 'structured', run: SourceImportRun) => {
-    setImportError(null)
-    await rowAction.run(`retry-${kind}:${run.id}`, async () => {
-      try {
-        const preview = kind === 'nodes'
-          ? await api.sources.previewNodeRetry(run.id)
-          : await api.sources.previewStructuredRetry(run.id)
-        setRetryState({ kind, run })
-        setImportPreview(preview)
-        if (kind === 'structured') setConflictResolutions({})
-        setShowImportModal(true)
-      } catch (error) {
-        const key = kind === 'nodes' ? 'sources.import_node_retry_failed' : 'sources.import_retry_failed'
-        setImportNotice({ kind: 'warning', message: t(key, { error: (error as Error).message }) })
-      }
-    })
-  }
-
-  const confirmRetry = async () => {
-    if (!retryState) return
-    const { kind, run } = retryState
-    setImporting(true)
-    setImportError(null)
-    try {
-      const result = kind === 'nodes'
-        ? await api.sources.retryNodeImport(run.id)
-        : await api.sources.retryStructuredImport(run.id, conflictResolutions)
-      setImportRuns(runs => runs.map(item => (item.id === result.importRun.id ? result.importRun : item)))
-      if (kind === 'nodes') await fetchSources()
-      setImportNotice({ kind: 'success', message: t(kind === 'nodes' ? 'sources.import_node_retry_success' : 'sources.import_retry_success') })
-      closeImportModal()
-    } catch (error) {
-      const key = kind === 'nodes' ? 'sources.import_node_retry_failed' : 'sources.import_retry_failed'
-      setImportError(withContextMessage(error, t(key, { error: (error as Error).message })))
     } finally {
       setImporting(false)
     }
@@ -396,14 +364,8 @@ export function Sources() {
     setInitialImportForm(EMPTY_IMPORT_FORM)
     setImportError(null)
     setImportPreview(null)
-    setConflictResolutions({})
-    setRetryState(null)
     setShowImportModal(true)
   }
-
-  const isNodeRetry = retryState?.kind === 'nodes'
-  const isStructuredRetry = retryState?.kind === 'structured'
-  const isNormalImport = !retryState
 
   return (
     <div className={pageStyles.pageLg}>
@@ -411,6 +373,11 @@ export function Sources() {
         title={t('sources.title')}
         actions={
           <>
+            {enabledUrlSources.length > 0 && (
+              <Button variant="secondary" loading={refreshingAll} onClick={() => void handleRefreshAll()} icon={<SvgIcon name="refresh" size={16} />}>
+                {t('sources.refresh_all')}
+              </Button>
+            )}
             <Button variant="secondary" onClick={openImportModal} icon={<SvgIcon name="export" size={16} />}>
               {t('sources.import_config')}
             </Button>
@@ -420,59 +387,6 @@ export function Sources() {
           </>
         }
       />
-      {loadError != null && <ErrorNotice error={loadError} />}
-      {rowAction.error != null && <ErrorNotice error={rowAction.error} />}
-
-      {importNotice && (
-        <div className={importNotice.kind === 'success' ? styles.importSuccess : styles.importWarning} role="status" aria-live="polite">
-          {importNotice.message}
-        </div>
-      )}
-
-      {importRuns.length > 0 && (
-        <details className={styles.importHistory}>
-          <summary>{t('sources.import_history_title', { count: importRuns.length })}</summary>
-          <div className={styles.importHistoryList}>
-            {importRuns.map(run => (
-              <div className={styles.importHistoryItem} key={run.id}>
-                <div className={styles.importHistoryMain}>
-                  <strong>{run.sourceName}</strong>
-                  <span>{t(`sources.import_history_status_${run.status}`)}</span>
-                </div>
-                <div className={styles.importHistoryMeta}>
-                  <span>{new Date(run.createdAt).toLocaleString()}</span>
-                  <span>{t('sources.import_history_counts', { nodes: run.nodeCount, rules: run.ruleCount, sets: run.remoteRuleSetCount })}</span>
-                  {(run.skippedExistingCount > 0 || run.skippedRuleCount > 0) && (
-                    <span>{t('sources.import_history_skipped', { nodes: run.skippedExistingCount, rules: run.skippedRuleCount })}</span>
-                  )}
-                  {run.conflictCount > 0 && <span>{t('sources.import_history_conflicts', { count: run.conflictCount })}</span>}
-                  {run.nodeImportMode === 'new-only' && <span>{t('sources.import_history_new_only')}</span>}
-                </div>
-                {run.refreshError && <div className={styles.importHistoryError}>{t('sources.import_history_node_error')}: {run.refreshError}</div>}
-                {run.structuredError && <div className={styles.importHistoryError}>{t('sources.import_history_structured_error')}: {run.structuredError}</div>}
-                <div className={styles.importHistoryActions}>
-                  {run.canUndo && run.status === 'partial' && run.refreshError && (
-                    <Button variant="secondary" size="sm" loading={rowAction.busyId === `retry-nodes:${run.id}`} onClick={() => void handlePreviewRetry('nodes', run)}>
-                      {t('sources.import_history_retry_nodes')}
-                    </Button>
-                  )}
-                  {run.canUndo && run.status === 'partial' && run.structuredError && (
-                    <Button variant="secondary" size="sm" loading={rowAction.busyId === `retry-structured:${run.id}`} onClick={() => void handlePreviewRetry('structured', run)}>
-                      {t('sources.import_history_retry_structured')}
-                    </Button>
-                  )}
-                  {run.canUndo && (
-                    <Button variant="secondary" size="sm" loading={rowAction.busyId === `undo:${run.id}`} onClick={() => void handleUndoImport(run)}>
-                      {t('sources.import_history_undo')}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-
       {refreshAttentionMode && sources.length > 0 && (
         <div className={styles.attentionFilter} role="status">
           <div>
@@ -484,7 +398,9 @@ export function Sources() {
       )}
 
       {loading && sources.length === 0 ? (
-        <div className={pageStyles.loading}>{t('common.loading')}</div>
+        <CardGridSkeleton count={3} />
+      ) : loadError != null && sources.length === 0 ? (
+        <LoadErrorState error={loadError} onRetry={() => void fetchSources()} />
       ) : sources.length === 0 ? (
         <EmptyState
           icon={<SvgIcon name="sources" size={48} strokeWidth={1.5} />}
@@ -501,8 +417,10 @@ export function Sources() {
       ) : (
         <div className={styles.grid}>
           {visibleSources.map(source => {
-            const mutating = rowAction.busyId === `toggle:${source.id}` || rowAction.busyId === `delete:${source.id}`
-            const refreshing = rowAction.busyId === `refresh:${source.id}`
+            const toggling = rowAction.isBusy(`toggle:${source.id}`)
+            const deleting = rowAction.isBusy(`delete:${source.id}`)
+            const refreshing = rowAction.isBusy(`refresh:${source.id}`) || (refreshingAll && source.type === 'url' && source.enabled)
+            const mutating = toggling || deleting
             const revealed = revealedSourceIds.has(source.id)
             return (
               <Card key={source.id} className={styles.sourceCard}>
@@ -512,7 +430,7 @@ export function Sources() {
                     <EnabledSwitch
                       checked={source.enabled}
                       aria-label={source.name}
-                      loading={rowAction.busyId === `toggle:${source.id}`}
+                      loading={toggling}
                       disabled={mutating || refreshing}
                       onClick={() => void rowAction.run(`toggle:${source.id}`, () => updateSource(source.id, { enabled: !source.enabled }))}
                     />
@@ -522,7 +440,7 @@ export function Sources() {
                         <IconActionButton action="refresh" loading={refreshing} disabled={mutating} aria-label={t('sources.refresh_source', { name: source.name })} onClick={() => void handleRefresh(source.id)} title={t('sources.refresh_now')} />
                       </>
                     )}
-                    <IconActionButton action="delete" loading={rowAction.busyId === `delete:${source.id}`} disabled={mutating || refreshing} aria-label={t('sources.delete_source', { name: source.name })} onClick={() => void handleDeleteSource(source)} />
+                    <IconActionButton action="delete" loading={deleting} disabled={mutating || refreshing} aria-label={t('sources.delete_source', { name: source.name })} onClick={() => void handleDeleteSource(source)} />
                   </div>
                 </div>
                 <div className={styles.cardMeta}>
@@ -551,16 +469,6 @@ export function Sources() {
                     )}
                   </div>
                 )}
-                {refreshResults[source.id] && (
-                  <div className={styles.refreshStatus}>
-                    {t('sources.refresh_success', {
-                      count: refreshResults[source.id].nodeCount,
-                      added: refreshResults[source.id].addedCount,
-                      updated: refreshResults[source.id].updatedCount ?? 0,
-                      removed: refreshResults[source.id].removedCount,
-                    })}
-                  </div>
-                )}
                 {source.type === 'url' && (refreshErrors[source.id] || source.lastRefreshError) && (
                   <div className={styles.refreshError}>
                     {t('sources.refresh_failed')}: {refreshErrors[source.id] || source.lastRefreshError}
@@ -582,7 +490,7 @@ export function Sources() {
         saveLabel={sourceModal.editing ? t('common.save') : t('sources.save_and_generate')}
         title={sourceModal.editing ? `${t('common.edit')} - ${sourceModal.editing.name}` : t('sources.add_url')}
       >
-        {sourceModal.error != null && <ErrorNotice error={sourceModal.error} className={formFieldStyles.formError} />}
+        {sourceModal.error != null && <ErrorNotice error={sourceModal.error} />}
         {sourceModal.editing ? (
           <>
             <Input label={t('sources.name_optional')} value={sourceModal.form.name} onChange={e => sourceModal.setField('name', e.target.value)} placeholder={t('sources.name_auto_placeholder')} />
@@ -625,140 +533,78 @@ export function Sources() {
         open={showImportModal}
         dirty={importFormDirty}
         onClose={closeImportModal}
-        onSave={() => (retryState ? confirmRetry() : importPreview ? confirmImport() : handleImport())}
+        onSave={() => (importPreview ? confirmImport() : handleImportPreview())}
         saving={importing}
-        closeDisabled={false}
-        saveDisabled={Boolean(isNormalImport && importPreview && importForm.nodeImportMode === 'new-only' && importPreview.diff.nodes.counts.new === 0)}
-        saveLabel={t(isNodeRetry
-          ? 'sources.import_node_retry_confirm'
-          : isStructuredRetry ? 'sources.import_retry_confirm' : importPreview ? 'sources.import_confirm' : 'sources.import_preview')}
-        title={t(isNodeRetry
-          ? 'sources.import_node_retry_title'
-          : isStructuredRetry ? 'sources.import_retry_title' : 'sources.import_config')}
+        closeDisabled={importing}
+        saveDisabled={Boolean(importPreview && importPreview.nodeCount === 0)}
+        saveLabel={t(importPreview ? 'sources.import_confirm' : 'sources.import_preview')}
+        title={t('sources.import_config')}
       >
-        {importError != null && importError !== '' && <ErrorNotice error={importError} className={formFieldStyles.formError} />}
-        {isNormalImport && (
-          <div className={styles.quickHint}>
-            <div className={styles.quickHintTitle}>{t('sources.import_hint_title')}</div>
-            <div className={styles.quickHintText}>{t('sources.import_hint_text')}</div>
-          </div>
-        )}
+        {importError != null && importError !== '' && <ErrorNotice error={importError} />}
         {importPreview && (
-          <div className={styles.quickHint}>
-            <div className={styles.quickHintTitle}>{t('sources.import_preview_title')}</div>
-            {isNodeRetry && <div className={styles.quickHintText}>{t('sources.import_node_retry_hint', { name: retryState.run.sourceName })}</div>}
-            {!isStructuredRetry && importPreview.nodeCount > 0 && (
-              <div className={styles.quickHintText}>
-                {t('sources.import_preview_summary', {
-                  format: importPreview.detectedFormat,
-                  nodes: importPreview.nodeCount,
-                  excluded: importPreview.excludedCount,
-                  groups: importPreview.sourceGroupCount,
-                })}
-              </div>
-            )}
-            {!isStructuredRetry && importPreview.nodeCount === 0 && (
-              <div className={styles.quickHintText}>{t('sources.import_preview_structured_only', { format: importPreview.detectedFormat })}</div>
-            )}
-            {isStructuredRetry && <div className={styles.quickHintText}>{t('sources.import_retry_hint', { name: retryState.run.sourceName })}</div>}
-            {!isNodeRetry && (
-              <div className={styles.quickHintText}>
-                {t('sources.import_preview_structured', {
-                  rules: importPreview.structured.rules,
-                  sets: importPreview.structured.remoteRuleSets,
-                  skipped: importPreview.structured.skippedRules,
-                })}
-              </div>
-            )}
-            {!isNodeRetry && (importPreview.structured.duplicateRules > 0 || importPreview.structured.duplicateRemoteRuleSets > 0) && (
-              <div className={styles.quickHintText}>
-                {t('sources.import_preview_duplicates', {
-                  rules: importPreview.structured.duplicateRules,
-                  sets: importPreview.structured.duplicateRemoteRuleSets,
-                })}
-              </div>
-            )}
-            {!isNodeRetry && (importPreview.structured.conflictingRules > 0 || importPreview.structured.conflictingRemoteRuleSets > 0) && (
-              <div className={styles.importConflictNotice}>
-                {t('sources.import_preview_conflicts', {
-                  rules: importPreview.structured.conflictingRules,
-                  sets: importPreview.structured.conflictingRemoteRuleSets,
-                })}
-              </div>
-            )}
-            {!isNodeRetry && importPreview.structured.unmappedTargets.length > 0 && (
-              <div className={styles.quickHintText}>
-                {t('sources.import_preview_unmapped', { targets: importPreview.structured.unmappedTargets.join(', ') })}
-              </div>
-            )}
-            {!isNodeRetry && (importPreview.structured.hasDns || importPreview.structured.clientSettingKeys.length > 0) && (
-              <div className={styles.quickHintText}>{t('sources.import_preview_limit')}</div>
-            )}
-            <div className={styles.importDiffList}>
-              {!isStructuredRetry && <ImportDiffSection title={t('sources.import_diff_nodes')} section={importPreview.diff.nodes} />}
-              {!isNodeRetry && (
-                <>
-                  <ImportDiffSection
-                    title={t('sources.import_diff_rules')}
-                    section={importPreview.diff.rules}
-                    conflictResolutions={conflictResolutions}
-                    onConflictResolutionChange={(key, res) => setConflictResolutions(c => ({ ...c, [key]: res }))}
-                  />
-                  <ImportDiffSection
-                    title={t('sources.import_diff_remote_sets')}
-                    section={importPreview.diff.remoteRuleSets}
-                    conflictResolutions={conflictResolutions}
-                    onConflictResolutionChange={(key, res) => setConflictResolutions(c => ({ ...c, [key]: res }))}
-                  />
-                </>
-              )}
+          <div className={styles.importPreviewCard}>
+            <div className={styles.importPreviewTitle}>{t('sources.import_preview_title')}</div>
+            <div className={styles.importPreviewText}>
+              {t('sources.import_preview_nodes_summary', {
+                format: importPreview.detectedFormat,
+                nodes: importPreview.nodeCount,
+                excluded: importPreview.excludedCount,
+              })}
             </div>
-            {isNormalImport && importPreview.nodeCount > 0 && (
+            {importPreview.nodes.length > 0 && (
+              <div className={styles.importPreviewList}>
+                {importPreview.nodes.slice(0, 8).map((node, index) => (
+                  <div className={styles.importPreviewRow} key={`${node.name}-${node.server}-${node.port}-${index}`}>
+                    <strong>{node.name}</strong>
+                    <span>{node.protocol.toUpperCase()} · {node.server}:{node.port}</span>
+                  </div>
+                ))}
+                {importPreview.nodes.length > 8 && (
+                  <div className={styles.importPreviewMore}>
+                    {t('sources.import_preview_more', { count: importPreview.nodes.length - 8 })}
+                  </div>
+                )}
+              </div>
+            )}
+            {importPreview.nodeCount > 0 && (
               <CheckboxField
                 label={t('sources.import_new_nodes_only')}
                 checked={importForm.nodeImportMode === 'new-only'}
                 onChange={e => setImportForm(c => ({ ...c, nodeImportMode: e.target.checked ? 'new-only' : 'all' }))}
               />
             )}
-            {isNormalImport && importForm.nodeImportMode === 'new-only' && importPreview.diff.nodes.counts.new === 0 && (
-              <div className={styles.importConflictNotice}>{t('sources.import_no_new_nodes')}</div>
-            )}
           </div>
         )}
-        {isNormalImport && (
-          <>
-            <TextareaField
-              label={t('sources.import_content')}
-              value={importForm.content}
-              onChange={e => { setImportPreview(null); setConflictResolutions({}); setImportForm(f => ({ ...f, content: e.target.value })) }}
-              placeholder={t('sources.import_content_placeholder')}
-              rows={10}
-            />
-            <Button variant="secondary" size="sm" onClick={() => importFileInputRef.current?.click()}>
-              {t('sources.import_from_file')}
-            </Button>
-            <input
-              ref={importFileInputRef}
-              type="file"
-              accept=".yaml,.yml,.json,.conf,.txt"
-              className={styles.fileInput}
-              onChange={e => void handleImportFile(e.target.files?.[0])}
-            />
-            <Input
-              label={t('sources.name_optional')}
-              value={importForm.name}
-              onChange={e => setImportForm(f => ({ ...f, name: e.target.value }))}
-              placeholder={t('sources.import_name_placeholder')}
-            />
-            <SelectField
-              id="import-source-format"
-              label={t('sources.format')}
-              value={importForm.format}
-              onChange={e => { setImportPreview(null); setConflictResolutions({}); setImportForm(f => ({ ...f, format: e.target.value as SourceFormat })) }}
-              options={FORMAT_OPTIONS.map(f => ({ value: f, label: t(`sources.format_${f}`) }))}
-            />
-          </>
-        )}
+        <TextareaField
+          label={t('sources.import_content')}
+          value={importForm.content}
+          onChange={e => { setImportPreview(null); setImportForm(f => ({ ...f, content: e.target.value })) }}
+          placeholder={t('sources.import_content_placeholder')}
+          rows={10}
+        />
+        <Button variant="secondary" size="sm" onClick={() => importFileInputRef.current?.click()}>
+          {t('sources.import_from_file')}
+        </Button>
+        <input
+          ref={importFileInputRef}
+          type="file"
+          accept=".yaml,.yml,.json,.conf,.txt"
+          className={styles.fileInput}
+          onChange={e => void handleImportFile(e.target.files?.[0])}
+        />
+        <Input
+          label={t('sources.name_optional')}
+          value={importForm.name}
+          onChange={e => setImportForm(f => ({ ...f, name: e.target.value }))}
+          placeholder={t('sources.import_name_placeholder')}
+        />
+        <SelectField
+          id="import-source-format"
+          label={t('sources.format')}
+          value={importForm.format}
+          onChange={e => { setImportPreview(null); setImportForm(f => ({ ...f, format: e.target.value as SourceFormat })) }}
+          options={FORMAT_OPTIONS.map(f => ({ value: f, label: t(`sources.format_${f}`) }))}
+        />
       </FormModal>
     </div>
   )
@@ -812,64 +658,6 @@ function SourceSharedFields({
       )}
       <Input label={t('common.notes')} value={form.notes} onChange={e => setField('notes', e.target.value)} placeholder={t('common.notes')} />
     </>
-  )
-}
-
-function ImportDiffSection({
-  title, section, conflictResolutions, onConflictResolutionChange,
-}: {
-  title: string
-  section: SourceImportDiffSection
-  conflictResolutions?: Record<string, SourceImportConflictResolution>
-  onConflictResolutionChange?: (key: string, resolution: SourceImportConflictResolution) => void
-}) {
-  const { t } = useTranslation()
-  if (section.total === 0) return null
-  const { counts } = section
-  return (
-    <details className={styles.importDiffSection} open={counts.conflict > 0 || counts.unmapped > 0}>
-      <summary>
-        <span>{title} ({section.total})</span>
-        <span className={styles.importDiffCounts}>
-          {(['new', 'duplicate', 'conflict', 'unmapped'] as const).map(status => counts[status] > 0 && (
-            <span key={status} className={styles[`diff_${status}`]}>{t(`sources.import_diff_${status}`)} {counts[status]}</span>
-          ))}
-        </span>
-      </summary>
-      <div className={styles.importDiffItems}>
-        {section.items.map(item => (
-          <div key={item.key} className={styles.importDiffItem}>
-            <div className={styles.importDiffItemHeader}>
-              <strong>{item.label}</strong>
-              <span className={styles[`diff_${item.status}`]}>{t(`sources.import_diff_${item.status}`)}</span>
-            </div>
-            {item.target && <div className={styles.importDiffTarget}>{t('sources.import_diff_target')}: {item.target}</div>}
-            {item.changes.map(change => (
-              <div key={`${item.key}-${change.field}`} className={styles.importDiffChange}>
-                {t(`sources.import_diff_field_${change.field}`, { defaultValue: change.field })}: {change.before ?? '—'} → {change.after ?? '—'}
-              </div>
-            ))}
-            {item.status === 'conflict' && item.resolvable && onConflictResolutionChange && (
-              <label className={styles.importConflictResolution}>
-                <span>{t('sources.import_conflict_resolution')}</span>
-                <select
-                  className={formFieldStyles.select}
-                  value={conflictResolutions?.[item.key] ?? 'keep-existing'}
-                  onChange={e => onConflictResolutionChange(item.key, e.target.value as SourceImportConflictResolution)}
-                >
-                  <option value="keep-existing">{t('sources.import_conflict_keep')}</option>
-                  <option value="use-imported">{t('sources.import_conflict_use_imported')}</option>
-                </select>
-              </label>
-            )}
-            {item.status === 'conflict' && item.resolvable === false && (
-              <div className={styles.importConflictUnresolvable}>{t('sources.import_conflict_not_resolvable')}</div>
-            )}
-          </div>
-        ))}
-        {section.truncated && <div className={styles.importDiffTruncated}>{t('sources.import_diff_truncated', { count: section.total - section.items.length })}</div>}
-      </div>
-    </details>
   )
 }
 

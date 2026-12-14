@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { Export } from './Export'
 import { api } from '@/lib/api'
 import i18n from '@/i18n'
-import type { AppSettings, ExportConfig, ExportResult } from '@uni-conf/types'
+import type { ExportConfig, ExportResult } from '@uni-conf/types'
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
@@ -23,11 +23,6 @@ vi.mock('@/lib/api', async () => {
         updateConfig: vi.fn(),
         deleteConfig: vi.fn(),
       },
-      collections: { ...actual.api.collections, list: vi.fn(async () => []) },
-      groups: { ...actual.api.groups, list: vi.fn(async () => []) },
-      rules: { ...actual.api.rules, list: vi.fn(async () => []) },
-      remoteRuleSets: { ...actual.api.remoteRuleSets, list: vi.fn(async () => []) },
-      settings: { ...actual.api.settings, get: vi.fn() },
     },
   }
 })
@@ -38,10 +33,6 @@ const configs: ExportConfig[] = [{
   format: 'mihomo',
   token: 'default-token',
   enabled: true,
-  includeCollectionIds: [],
-  includeGroupIds: [],
-  includeRuleIds: [],
-  includeRemoteSetIds: [],
   createdAt: '2026-07-14T00:00:00.000Z',
   updatedAt: '2026-07-14T00:00:00.000Z',
 }, {
@@ -50,10 +41,6 @@ const configs: ExportConfig[] = [{
   format: 'singbox',
   token: 'mobile-token',
   enabled: true,
-  includeCollectionIds: [],
-  includeGroupIds: [],
-  includeRuleIds: [],
-  includeRemoteSetIds: [],
   createdAt: '2026-07-14T00:00:00.000Z',
   updatedAt: '2026-07-14T00:00:00.000Z',
 }]
@@ -64,7 +51,6 @@ const preview: ExportResult = {
   content: 'proxies: []\n',
   contentType: 'text/yaml; charset=utf-8',
   warnings: [],
-  artifactValidation: { format: 'mihomo', kind: 'yaml', valid: true, issues: [] },
   readiness: { ready: true, blockingWarnings: [] },
 }
 
@@ -74,9 +60,10 @@ describe('Export', () => {
     await i18n.changeLanguage('en')
     vi.mocked(api.export.listConfigs).mockResolvedValue(configs)
     vi.mocked(api.export.previewFormat).mockResolvedValue(preview)
-    vi.mocked(api.settings.get).mockResolvedValue({
-      ruleSetConversionPolicy: 'compatible',
-    } as AppSettings)
+    vi.mocked(api.export.downloadFormat).mockResolvedValue({
+      blob: new Blob(['proxies: []\n'], { type: 'text/yaml' }),
+      filename: 'mihomo.yaml',
+    })
   })
 
   it('copies a public URL directly without generating the export first', async () => {
@@ -108,10 +95,10 @@ describe('Export', () => {
   it('offers client-specific deep links after expanding more formats', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter><Export /></MemoryRouter>)
-    const summary = await screen.findByText('Choose a client / More formats')
-    expect(summary.closest('details')).not.toHaveAttribute('open')
-    await user.click(summary)
-    expect(summary.closest('details')).toHaveAttribute('open')
+    const trigger = await screen.findByRole('button', { name: 'Choose a client / More formats' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
 
     const loonLink = await screen.findByRole('link', { name: 'Import into Loon' })
     expect(loonLink).toHaveAttribute(
@@ -135,16 +122,21 @@ describe('Export', () => {
       id: 'workspace-id:default-mihomo',
       workspaceId: 'workspace-id',
     }])
-
+    const user = userEvent.setup()
     render(<MemoryRouter><Export /></MemoryRouter>)
 
     expect(await screen.findByText('Default Export')).toBeInTheDocument()
     expect(screen.getByText('Quick Export Links')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Choose a client / More formats' }))
     expect(screen.getByRole('link', { name: 'Import into Loon' })).toBeInTheDocument()
     expect(screen.queryByText('Advanced Export Profiles')).not.toBeInTheDocument()
   })
 
-  it('previews an advanced profile with structural validation', async () => {
+  it('previews a profile and allows downloading directly from the preview modal', async () => {
+    const createObjectURL = vi.fn(() => 'blob:export')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
     const user = userEvent.setup()
     render(<MemoryRouter><Export /></MemoryRouter>)
 
@@ -153,8 +145,9 @@ describe('Export', () => {
     await user.click(previews.at(-1)!)
 
     expect(api.export.previewFormat).toHaveBeenCalledWith('singbox', 'advanced-1')
-    expect(await screen.findByRole('dialog', { name: /Mobile/ })).toBeInTheDocument()
-    expect(screen.getByText('YAML structure valid')).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: /Mobile/ })
+    await user.click(within(dialog).getByRole('button', { name: 'Download Config' }))
+    expect(api.export.downloadFormat).toHaveBeenCalledWith('singbox', 'advanced-1')
   })
 
   it('shows every compatibility notice in the export preview', async () => {
@@ -170,8 +163,8 @@ describe('Export', () => {
     const user = userEvent.setup()
     render(<MemoryRouter><Export /></MemoryRouter>)
 
-    await user.click(await screen.findByText('Choose a client / More formats'))
-    await user.click(await screen.findByRole('button', { name: 'Preview Mihomo / Clash.Meta config' }))
+    await user.click((await screen.findAllByRole('button', { name: 'Preview Config' }))[0]!)
+    await user.click(await screen.findByText('Export notices (4)'))
 
     for (let index = 1; index <= 4; index += 1) {
       expect(await screen.findByText(`Notice ${index}`)).toBeInTheDocument()
@@ -207,11 +200,12 @@ describe('Export', () => {
     await user.click((await screen.findAllByRole('switch', { name: 'Mobile' })).at(-1)!)
     expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Mobile.*all public links/s))
 
-    await user.click(screen.getAllByRole('button', { name: 'Reset Token' }).at(-1)!)
+    await user.click(screen.getByRole('button', { name: 'More: Mobile' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Reset Token' }))
     expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Mobile.*all existing public links/is))
   })
 
-  it('updates a changed profile without reloading unrelated export data', async () => {
+  it('updates a changed profile without reloading the list', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.mocked(api.export.updateConfig).mockResolvedValue({ ...configs[1]!, enabled: false })
     const user = userEvent.setup()
@@ -224,11 +218,6 @@ describe('Export', () => {
       { enabled: false },
     ))
     expect(api.export.listConfigs).toHaveBeenCalledTimes(1)
-    expect(api.collections.list).toHaveBeenCalledTimes(1)
-    expect(api.groups.list).toHaveBeenCalledTimes(1)
-    expect(api.rules.list).toHaveBeenCalledTimes(1)
-    expect(api.remoteRuleSets.list).toHaveBeenCalledTimes(1)
-    expect(api.settings.get).toHaveBeenCalledTimes(1)
   })
 
   it('shows guidance that changes with the selected export format', async () => {
@@ -236,9 +225,10 @@ describe('Export', () => {
     render(<MemoryRouter><Export /></MemoryRouter>)
 
     await user.click(await screen.findByRole('button', { name: 'New Advanced Export Profile' }))
-    expect(screen.getByText(/Exportable node protocols:/)).toHaveTextContent(/global FakeIP policy/)
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(/Exportable node protocols:/)).toHaveTextContent(/global FakeIP policy/)
 
-    await user.selectOptions(screen.getByLabelText('Export Format'), 'nodes_base64')
-    expect(screen.getByText(/Exports nodes only/)).toHaveTextContent(/without DNS, policy groups, or routing rules/)
+    await user.selectOptions(within(dialog).getByLabelText('Export Format'), 'nodes_base64')
+    expect(within(dialog).getByText(/Exports nodes only/)).toHaveTextContent(/without DNS, policy groups, or routing rules/)
   })
 })

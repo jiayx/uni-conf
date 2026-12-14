@@ -1,25 +1,37 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router'
 import { Settings } from './Settings'
+import { Toaster } from '@/components/ui/Toast/Toaster'
 import { ApiError, api } from '@/lib/api'
+import { clearStoredApiKey, setStoredApiKey } from '@/lib/auth'
 import i18n from '@/i18n'
 import type { AppSettings } from '@uni-conf/types'
 import { MAX_BACKUP_JSON_BYTES } from '@uni-conf/shared'
 
 const settings = vi.hoisted((): AppSettings => ({
-  language: 'en', theme: 'system', unmatchedTrafficPolicy: 'proxy', routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
-  exportNodeNamingMode: 'smart', showCompatibilityWarnings: true, enableAutoRefresh: true,
+  language: 'en',
+  theme: 'system',
+  unmatchedTrafficPolicy: 'proxy',
+  routingPolicyScenarios: ['ai-development', 'streaming', 'diagnostics'],
+  exportNodeNamingMode: 'smart',
+  enableAutoRefresh: true,
   dnsRealIpDomains: [],
-  ruleSetConversionPolicy: 'compatible',
-  autoRefreshInterval: 240, autoNodeGroupsEnabled: true, autoNodeGroupTypes: ['url-test'],
+  autoRefreshInterval: 240,
+  autoNodeGroupsEnabled: true,
+  autoNodeGroupTypes: ['url-test'],
   autoNodeGroupIncludeFlag: true,
 }))
-const actions = vi.hoisted(() => Object.fromEntries([
-  'applySettings',
-].map((name) => [name, vi.fn()])))
+const actions = vi.hoisted(() => ({
+  applySettings: vi.fn(),
+  resetAllStores: vi.fn(),
+}))
 
-vi.mock('@/store/settings.store', () => ({ useSettingsStore: () => ({ ...settings, ...actions }) }))
+vi.mock('@/store', () => ({
+  useSettingsStore: () => ({ ...settings, applySettings: actions.applySettings }),
+  resetAllStores: actions.resetAllStores,
+}))
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
   return {
@@ -37,30 +49,33 @@ vi.mock('@/lib/api', async () => {
 describe('Settings data safety', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.settings.update).mockReset()
+    clearStoredApiKey()
     void i18n.changeLanguage('en')
     vi.mocked(api.settings.get).mockResolvedValue(settings)
     vi.stubGlobal('confirm', vi.fn(() => true))
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
   })
 
-  it('validates an uploaded backup before destructive restore', async () => {
+  it('validates an uploaded backup before destructive restore and resets stores', async () => {
     vi.mocked(api.settings.validateImportData).mockResolvedValue({
       version: 7, totalRows: 4, tables: { sources: 1, nodes: 3 }, containsSensitiveData: true,
     })
     vi.mocked(api.settings.importData).mockResolvedValue(undefined)
     const user = userEvent.setup()
-    const { container } = render(<Settings />)
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const { container } = render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
     await waitForImportReady()
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
 
     await user.upload(input, new File([JSON.stringify({ version: 7, tables: {} })], 'backup.json', { type: 'application/json' }))
 
     expect(api.settings.validateImportData).toHaveBeenCalledOnce()
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('4 rows'))
     expect(api.settings.importData).toHaveBeenCalledOnce()
+    expect(actions.resetAllStores).toHaveBeenCalledOnce()
     expect(await screen.findByText('Data imported successfully')).toBeInTheDocument()
     expect(api.settings.get).toHaveBeenCalledTimes(2)
-    expect(actions['applySettings']).toHaveBeenLastCalledWith(settings)
+    expect(actions.applySettings).toHaveBeenLastCalledWith(settings)
   })
 
   it('warns that plaintext exports contain credentials', async () => {
@@ -69,7 +84,8 @@ describe('Settings data safety', () => {
     const revokeObjectURL = vi.fn()
     vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
+    await waitForImportReady()
 
     await user.click(screen.getByRole('button', { name: 'Export All Data' }))
 
@@ -80,9 +96,9 @@ describe('Settings data safety', () => {
   it('rejects oversized backups before reading or validating them', async () => {
     const text = vi.fn()
     const oversizedFile = { name: 'huge.json', size: MAX_BACKUP_JSON_BYTES + 1, text } as unknown as File
-    const { container } = render(<Settings />)
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const { container } = render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
     await waitForImportReady()
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
 
     fireEvent.change(input, { target: { files: [oversizedFile] } })
 
@@ -99,9 +115,9 @@ describe('Settings data safety', () => {
       new ApiError('Backup restore failed', 409, 'backup_conflict', 'request-backup-1'),
     )
     const user = userEvent.setup()
-    const { container } = render(<Settings />)
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const { container } = render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
     await waitForImportReady()
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
 
     await user.upload(input, new File([JSON.stringify({ version: 7, tables: {} })], 'backup.json', { type: 'application/json' }))
 
@@ -111,59 +127,48 @@ describe('Settings data safety', () => {
     expect(screen.getByRole('button', { name: 'Import Data' })).toBeEnabled()
   })
 
-  it('reloads authoritative settings after clearing all data', async () => {
-    const resetSettings = {
-      ...settings,
-      language: 'en' as const,
-      theme: 'system' as const,
-      ruleSetConversionPolicy: 'compatible' as const,
-    }
+  it('reloads authoritative settings and resets stores after clearing all data', async () => {
+    const resetSettings = { ...settings, language: 'en' as const, theme: 'system' as const }
     vi.mocked(api.settings.get).mockResolvedValueOnce(settings).mockResolvedValueOnce(resetSettings)
     vi.mocked(api.settings.clearData).mockResolvedValue()
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
+    await waitForImportReady()
 
     await user.click(screen.getByRole('button', { name: 'Clear All Data' }))
 
     expect(api.settings.clearData).toHaveBeenCalledOnce()
+    expect(actions.resetAllStores).toHaveBeenCalledOnce()
     expect(await screen.findByText('Data cleared')).toBeInTheDocument()
     expect(api.settings.get).toHaveBeenCalledTimes(2)
-    expect(actions['applySettings']).toHaveBeenLastCalledWith(resetSettings)
+    expect(actions.applySettings).toHaveBeenLastCalledWith(resetSettings)
   })
 
-  it('persists the strict rule-set conversion policy with clear risk guidance', async () => {
-    vi.mocked(api.settings.update).mockResolvedValue({ ...settings, ruleSetConversionPolicy: 'strict' })
-    const user = userEvent.setup()
-    render(<Settings />)
-
-    await user.click(screen.getByRole('button', { name: 'Strict completeness' }))
-
-    expect(api.settings.update).toHaveBeenCalledWith({ ruleSetConversionPolicy: 'strict' })
-    expect(actions['applySettings']).toHaveBeenCalledWith({ ...settings, ruleSetConversionPolicy: 'strict' })
-    expect(screen.getByText(/When an export profile has no override/)).toBeInTheDocument()
+  it('shows the active export node naming description inline', async () => {
+    render(<MemoryRouter><Settings /></MemoryRouter>)
+    expect(await screen.findByText(/Country\/region \+ source \+ sequence/)).toBeInTheDocument()
   })
 
-  it('edits the DNS policy globally and explains its scope', async () => {
+  it('edits the DNS policy globally via explicit Save and explains its scope', async () => {
     vi.mocked(api.settings.update)
       .mockResolvedValueOnce({ ...settings, dnsRealIpDomains: ['*.example.com'] })
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
 
-    expect(await screen.findByText(/All full-config exports use FakeIP/)).toBeInTheDocument()
-    expect(screen.getByText(/QuixoticHeart's managed FakeIP exceptions are always merged/)).toBeInTheDocument()
+    expect(await screen.findByText(/QuixoticHeart's managed FakeIP exceptions are always merged/)).toBeInTheDocument()
     const domains = screen.getByRole('textbox', { name: 'Additional real-IP domains' })
     await user.type(domains, '*.example.com')
-    await user.tab()
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!)
     expect(api.settings.update).toHaveBeenLastCalledWith({ dnsRealIpDomains: ['*.example.com'] })
   })
 
   it('rejects malformed real-IP domain patterns before saving', async () => {
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /></MemoryRouter>)
     const domains = await screen.findByRole('textbox', { name: 'Additional real-IP domains' })
 
     await user.type(domains, 'example.com"; injected: true')
-    await user.tab()
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!)
 
     expect(screen.getByText('Enter valid domains or wildcard domains, up to 256 entries.')).toBeInTheDocument()
     expect(api.settings.update).not.toHaveBeenCalled()
@@ -174,15 +179,16 @@ describe('Settings data safety', () => {
       new ApiError('Settings update failed', 409, 'settings_conflict', 'request-settings-1'),
     )
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
 
-    const strictButton = screen.getByRole('button', { name: 'Strict completeness' })
-    await user.click(strictButton)
+    const darkButton = await screen.findByRole('button', { name: 'Dark' })
+    await waitFor(() => expect(darkButton).toBeEnabled())
+    await user.click(darkButton)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Settings update failed')
     expect(screen.getByText('settings_conflict · request-settings-1')).toBeInTheDocument()
-    expect(strictButton).toHaveAttribute('aria-pressed', 'false')
-    expect(strictButton).toBeEnabled()
+    expect(darkButton).toHaveAttribute('aria-pressed', 'false')
+    expect(darkButton).toBeEnabled()
   })
 
   it('serializes global setting mutations while one save is pending', async () => {
@@ -193,60 +199,72 @@ describe('Settings data safety', () => {
       }))
       .mockResolvedValueOnce({ ...settings, theme: 'dark' })
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /></MemoryRouter>)
 
-    await user.click(screen.getByRole('button', { name: 'Strict completeness' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('Saving...')
+    const originalButton = await screen.findByRole('button', { name: 'Keep Original' })
+    await waitFor(() => expect(originalButton).toBeEnabled())
+    await user.click(originalButton)
+    expect(api.settings.update).toHaveBeenCalledTimes(1)
     const darkButton = screen.getByRole('button', { name: 'Dark' })
     expect(darkButton).toBeEnabled()
     await user.click(darkButton)
     expect(api.settings.update).toHaveBeenCalledTimes(1)
 
-    resolveUpdate?.({ ...settings, ruleSetConversionPolicy: 'strict' })
+    resolveUpdate?.({ ...settings, exportNodeNamingMode: 'original' })
     await waitFor(() => expect(api.settings.update).toHaveBeenCalledTimes(2))
     expect(api.settings.update).toHaveBeenLastCalledWith({ theme: 'dark' })
   })
 
-  it('blocks mutations until the initial authoritative settings request settles', async () => {
+  it('renders a loading skeleton until the initial authoritative settings request settles', async () => {
     let resolveSettings: ((value: AppSettings) => void) | undefined
     vi.mocked(api.settings.get).mockReset().mockImplementationOnce(() => new Promise(resolve => {
       resolveSettings = resolve
     }))
-    const user = userEvent.setup()
-    render(<Settings />)
+    const { container } = render(<MemoryRouter><Settings /></MemoryRouter>)
 
-    const strictButton = screen.getByRole('button', { name: 'Strict completeness' })
-    expect(strictButton).toBeDisabled()
-    await user.click(strictButton)
-    expect(api.settings.update).not.toHaveBeenCalled()
+    expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Dark' })).not.toBeInTheDocument()
+    await waitFor(() => expect(api.settings.get).toHaveBeenCalledOnce())
 
     resolveSettings?.(settings)
-    await waitFor(() => expect(strictButton).toBeEnabled())
+    const darkButton = await screen.findByRole('button', { name: 'Dark' })
+    expect(darkButton).toBeEnabled()
   })
 
-  it('restores the authoritative refresh interval when persistence fails', async () => {
+  it('allows free typing and restores the authoritative refresh interval when persistence fails', async () => {
     vi.mocked(api.settings.update).mockRejectedValueOnce(
       new ApiError('Interval update failed', 503, 'settings_unavailable', 'request-settings-2'),
     )
     const user = userEvent.setup()
-    render(<Settings />)
+    render(<MemoryRouter><Settings /><Toaster /></MemoryRouter>)
     const interval = await screen.findByRole('spinbutton', { name: 'Default subscription refresh interval (minutes)' })
     await waitFor(() => expect(interval).toBeEnabled())
 
     await user.clear(interval)
     await user.type(interval, '30')
-    await user.tab()
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[1]!)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Interval update failed')
     expect(interval).toHaveValue(240)
     expect(screen.getByText('settings_unavailable · request-settings-2')).toBeInTheDocument()
   })
 
-  it('explains the actual scope of automatic refresh', async () => {
-    render(<Settings />)
+  it('hides Forget Access Key when no key is stored and shows it when stored', async () => {
+    const { unmount } = render(<MemoryRouter><Settings /></MemoryRouter>)
+    await waitForImportReady()
+    expect(screen.queryByRole('button', { name: 'Forget Access Key' })).not.toBeInTheDocument()
+    unmount()
 
-    expect(await screen.findByText('Auto refresh subscriptions')).toBeInTheDocument()
-    expect(screen.getByText(/only refreshes remote subscriptions/)).toBeInTheDocument()
+    setStoredApiKey('secret-key')
+    render(<MemoryRouter><Settings /></MemoryRouter>)
+    await waitForImportReady()
+    expect(screen.getByRole('button', { name: 'Forget Access Key' })).toBeInTheDocument()
+  })
+
+  it('exposes automatic refresh toggle and interval input', async () => {
+    render(<MemoryRouter><Settings /></MemoryRouter>)
+
+    expect(await screen.findByRole('switch', { name: 'Auto refresh subscriptions' })).toBeChecked()
     expect(screen.getByRole('spinbutton', { name: 'Default subscription refresh interval (minutes)' })).toBeInTheDocument()
   })
 })

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   resolveExportConfigName,
   resolveExportConfigUpdateName,
-  validateExportConfigSelection,
+  validateExportConfigWrite,
 } from './export'
 
 describe('export route helpers', () => {
@@ -22,54 +22,11 @@ describe('export route helpers', () => {
     expect(resolveExportConfigUpdateName('  Travel  ', 'mihomo', 'singbox')).toBe('Travel')
   })
 
-  it('normalizes export config include lists', () => {
-    expect(validateExportConfigSelection({
-      includeCollectionIds: [' collection-1 ', 'collection-1', 'collection-2'],
-      includeGroupIds: ['group-1'],
-      includeRuleIds: undefined,
-      includeRemoteSetIds: ['remote-1'],
-      enabled: false,
-    })).toEqual({
-      valid: true,
-      includeCollectionIds: ['collection-1', 'collection-2'],
-      includeGroupIds: ['group-1'],
-      includeRuleIds: [],
-      includeRemoteSetIds: ['remote-1'],
-    })
-  })
-
-  it('rejects malformed export config include lists', () => {
-    expect(validateExportConfigSelection({ includeCollectionIds: 'collection-1' as never })).toEqual({
+  it('validates export config enabled boolean flag', () => {
+    expect(validateExportConfigWrite({ enabled: false })).toEqual({ valid: true })
+    expect(validateExportConfigWrite({ enabled: 'yes' as never })).toEqual({
       valid: false,
-      error: 'includeCollectionIds must be an array',
-    })
-    expect(validateExportConfigSelection({ includeGroupIds: ['group-1', ''] })).toEqual({
-      valid: false,
-      error: 'includeGroupIds must only contain non-empty strings',
-    })
-  })
-
-  it('accepts explicit conversion policies and null inheritance', () => {
-    expect(validateExportConfigSelection({ ruleSetConversionPolicy: 'strict' })).toMatchObject({
-      valid: true,
-      ruleSetConversionPolicy: 'strict',
-    })
-    expect(validateExportConfigSelection({ ruleSetConversionPolicy: 'compatible' })).toMatchObject({
-      valid: true,
-      ruleSetConversionPolicy: 'compatible',
-    })
-    expect(validateExportConfigSelection({ ruleSetConversionPolicy: null })).toMatchObject({
-      valid: true,
-      ruleSetConversionPolicy: null,
-    })
-  })
-
-  it('rejects unknown conversion policies', () => {
-    expect(validateExportConfigSelection({
-      ruleSetConversionPolicy: 'best-effort' as never,
-    })).toEqual({
-      valid: false,
-      error: 'ruleSetConversionPolicy must be compatible, strict, or null',
+      error: 'enabled must be a boolean',
     })
   })
 })

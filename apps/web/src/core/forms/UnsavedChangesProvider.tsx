@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useBlocker } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useConfirmDialog } from '@/components/ui/ConfirmDialog/useConfirmDialog'
@@ -9,7 +9,8 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
   const confirmAction = useConfirmDialog()
   const [dirtyForms, setDirtyForms] = useState<Set<symbol>>(() => new Set())
   const confirmingRef = useRef(false)
-  const blocker = useBlocker(dirtyForms.size > 0)
+  const hasDirtyForms = dirtyForms.size > 0
+  const blocker = useBlocker(hasDirtyForms)
 
   const register = useCallback<DirtyRegistration>((id, dirty) => {
     setDirtyForms(current => {
@@ -38,8 +39,13 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     })
   }, [blocker, confirmAction, t])
 
+  const contextValue = useMemo(
+    () => ({ register, hasDirtyForms }),
+    [register, hasDirtyForms],
+  )
+
   return (
-    <UnsavedChangesContext.Provider value={register}>
+    <UnsavedChangesContext.Provider value={contextValue}>
       {children}
     </UnsavedChangesContext.Provider>
   )

@@ -4,16 +4,45 @@ import { WorkspaceSwitcher } from '@/components/workspaces/WorkspaceSwitcher'
 import { SvgIcon, type IconName } from '@/components/ui/Icons/Icons'
 import styles from './Sidebar.module.css'
 
-const NAV_ITEMS: Array<{ path: string; label: string; icon: IconName; end?: boolean }> = [
-  { path: '/', label: 'nav.dashboard', icon: 'dashboard', end: true },
-  { path: '/sources', label: 'nav.sources', icon: 'sources' },
-  { path: '/nodes', label: 'nav.nodes', icon: 'nodes' },
-  { path: '/collections', label: 'nav.collections', icon: 'collections' },
-  { path: '/groups', label: 'nav.groups', icon: 'groups' },
-  { path: '/rules', label: 'nav.rules', icon: 'rules' },
-  { path: '/remote-rule-sets', label: 'nav.remote_rule_sets', icon: 'remoteRuleSets' },
-  { path: '/export', label: 'nav.export', icon: 'export' },
-  { path: '/settings', label: 'nav.settings', icon: 'settings' },
+interface NavSection {
+  id: string
+  label: string
+  items: Array<{ path: string; label: string; icon: IconName; end?: boolean }>
+}
+
+const NAV_SECTIONS: NavSection[] = [
+  {
+    id: 'overview',
+    label: 'nav.section_overview',
+    items: [
+      { path: '/', label: 'nav.dashboard', icon: 'dashboard', end: true },
+    ],
+  },
+  {
+    id: 'inventory',
+    label: 'nav.section_inventory',
+    items: [
+      { path: '/sources', label: 'nav.sources', icon: 'sources' },
+      { path: '/nodes', label: 'nav.nodes', icon: 'nodes' },
+      { path: '/collections', label: 'nav.collections', icon: 'collections' },
+    ],
+  },
+  {
+    id: 'routing',
+    label: 'nav.section_routing',
+    items: [
+      { path: '/groups', label: 'nav.groups', icon: 'groups' },
+      { path: '/rules', label: 'nav.rules', icon: 'rules' },
+    ],
+  },
+  {
+    id: 'output',
+    label: 'nav.section_output',
+    items: [
+      { path: '/export', label: 'nav.export', icon: 'export' },
+      { path: '/settings', label: 'nav.settings', icon: 'settings' },
+    ],
+  },
 ]
 
 interface SidebarProps {
@@ -57,17 +86,22 @@ export function Sidebar({ isMobile = false, isOpen, onClose }: SidebarProps) {
         )}
       </div>
       <nav className={styles.nav}>
-        {NAV_ITEMS.map(({ path, label, icon, end }) => (
-          <NavLink
-            key={path}
-            to={path}
-            end={end}
-            onClick={handleNavClick}
-            className={({ isActive }) => `${styles.navItem} ${isActive ? styles.active : ''}`}
-          >
-            <SvgIcon name={icon} className={styles.navIcon} />
-            <span className={styles.navLabel}>{t(label)}</span>
-          </NavLink>
+        {NAV_SECTIONS.map(section => (
+          <div key={section.id} className={styles.navSection}>
+            <div className={styles.navSectionLabel}>{t(section.label)}</div>
+            {section.items.map(({ path, label, icon, end }) => (
+              <NavLink
+                key={path}
+                to={path}
+                end={end}
+                onClick={handleNavClick}
+                className={({ isActive }) => `${styles.navItem} ${isActive ? styles.active : ''}`}
+              >
+                <SvgIcon name={icon} className={styles.navIcon} />
+                <span className={styles.navLabel}>{t(label)}</span>
+              </NavLink>
+            ))}
+          </div>
         ))}
       </nav>
       <div className={styles.footer}>

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ProxyNode } from '@uni-conf/types'
 import { api, type NodeCreateInput, type NodeListParams } from '@/lib/api'
-import { applyBatchEnabled, removeById, replaceById, runFetch } from './crud'
+import { applyBatchEnabled, nextFetchSequence, removeById, replaceById, runFetch } from './crud'
 
 interface NodesState {
   nodes: ProxyNode[]
@@ -12,6 +12,7 @@ interface NodesState {
   updateNode: (id: string, data: Partial<ProxyNode>) => Promise<void>
   setNodesEnabled: (ids: string[], enabled: boolean) => Promise<void>
   deleteNode: (id: string) => Promise<void>
+  reset: () => void
 }
 
 export const useNodesStore = create<NodesState>((set) => ({
@@ -34,5 +35,9 @@ export const useNodesStore = create<NodesState>((set) => ({
   deleteNode: async (id) => {
     await api.nodes.remove(id)
     set(s => ({ nodes: removeById(s.nodes, id) }))
+  },
+  reset: () => {
+    nextFetchSequence(set, 'nodes')
+    set({ nodes: [], loading: false, error: null })
   },
 }))

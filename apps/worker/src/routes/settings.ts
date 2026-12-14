@@ -62,8 +62,6 @@ const SETTING_FIELDS: readonly SettingFieldSpec[] = [
     isValid: v => normalizeDnsRealIpDomainList(v) !== undefined,
     toSql: v => JSON.stringify(normalizeDnsRealIpDomainList(v)!),
   },
-  { key: 'showCompatibilityWarnings', column: 'show_compatibility_warnings', error: 'invalid compatibility warnings setting', isValid: isBool, toSql: toBoolSql },
-  { key: 'ruleSetConversionPolicy', column: 'rule_set_conversion_policy', error: 'invalid rule set conversion policy', isValid: v => SETTINGS_ENUMS.ruleSetConversionPolicy.has(v as never), toSql: v => v as string },
   { key: 'enableAutoRefresh', column: 'enable_auto_refresh', error: 'invalid auto refresh setting', isValid: isBool, toSql: toBoolSql },
   { key: 'autoRefreshInterval', column: 'auto_refresh_interval', error: 'invalid auto refresh interval', isValid: v => typeof v === 'number' && Number.isInteger(v) && v >= 5, toSql: v => v as number },
   { key: 'autoNodeGroupsEnabled', column: 'auto_node_groups_enabled', error: 'invalid auto node groups enabled', isValid: isBool, toSql: toBoolSql },

@@ -269,45 +269,6 @@ describe('groups route helpers', () => {
     expect(groups.has('custom-downloads')).toBe(true)
     expect(ensureZeroSetupDefaults).not.toHaveBeenCalled()
   })
-
-  it('returns the exact export profile remediation when it scopes the group', async () => {
-    const db = createGroupRouteMockDb()
-    readMockExportConfigs(db).set('export-mobile', {
-      id: 'export-mobile',
-      name: 'Mobile',
-      include_group_ids: '["custom-downloads"]',
-    })
-    readMockExportConfigs(db).set('export-tablet', {
-      id: 'export-tablet',
-      name: 'Tablet',
-      include_group_ids: '["custom-downloads"]',
-    })
-
-    const response = await groupsApp.request('/custom-downloads', { method: 'DELETE' }, { DB: db })
-
-    expect(response.status).toBe(409)
-    await expect(response.json()).resolves.toEqual({
-      success: false,
-      error: 'group is included by export profile: Mobile',
-      code: 'resource_in_use',
-      details: {
-        dependencies: [
-          {
-            type: 'export-profile',
-            id: 'export-mobile',
-            name: 'Mobile',
-            remediation: { target: 'export', id: 'export-mobile' },
-          },
-          {
-            type: 'export-profile',
-            id: 'export-tablet',
-            name: 'Tablet',
-            remediation: { target: 'export', id: 'export-tablet' },
-          },
-        ],
-      },
-    })
-  })
 })
 
 function createGroupRouteMockDb(): D1Database {
@@ -315,7 +276,6 @@ function createGroupRouteMockDb(): D1Database {
     ['custom-downloads', groupRow('custom-downloads', 'Downloads')],
     ['builtin-ai', groupRow('builtin-ai', 'AI', 1, 1)],
   ])
-  const exportConfigs = new Map<string, Record<string, unknown>>()
 
   const mockDb = {
     prepare: vi.fn((sql: string) => ({
@@ -337,9 +297,6 @@ function createGroupRouteMockDb(): D1Database {
           }
           if (sql.includes('SELECT id, group_ids FROM groups')) {
             return { results: [...groups.values()].map(row => ({ id: row.id, group_ids: row.group_ids })) }
-          }
-          if (sql.includes('SELECT id, name, include_group_ids FROM export_configs')) {
-            return { results: [...exportConfigs.values()] }
           }
           if (sql.includes('SELECT id FROM groups')) {
             return { results: [...groups.keys()].map(id => ({ id })) }
@@ -404,9 +361,6 @@ function createGroupRouteMockDb(): D1Database {
             })),
           }
         }
-        if (sql.includes('SELECT id, name, include_group_ids FROM export_configs')) {
-          return { results: [...exportConfigs.values()] }
-        }
         if (sql.includes('SELECT id FROM groups')) {
           return { results: [...groups.keys()].map(id => ({ id })) }
         }
@@ -423,7 +377,6 @@ function createGroupRouteMockDb(): D1Database {
       return []
     }),
     __groups: groups,
-    __exportConfigs: exportConfigs,
   }
 
   return mockDb as unknown as D1Database
@@ -436,10 +389,6 @@ function readMockGroupOrder(db: D1Database, id: string): unknown {
 
 function readMockGroups(db: D1Database): Map<string, Record<string, unknown>> {
   return (db as unknown as { __groups: Map<string, Record<string, unknown>> }).__groups
-}
-
-function readMockExportConfigs(db: D1Database): Map<string, Record<string, unknown>> {
-  return (db as unknown as { __exportConfigs: Map<string, Record<string, unknown>> }).__exportConfigs
 }
 
 function groupRow(id: string, name: string, sortOrder = 10, isBuiltin = 0): Record<string, unknown> {

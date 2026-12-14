@@ -2,17 +2,16 @@
   "name": "uni-conf",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "packageManager": "pnpm@12.3.4",
   "description": "Manage once, export everywhere. A unified proxy configuration management tool.",
   "scripts": {
     "dev": "pnpm --filter @uni-conf/web dev",
-    "dev:worker": "wrangler dev",
-    "build": "pnpm --filter types build && pnpm --filter @uni-conf/web build && pnpm build:worker",
-    "build:worker": "wrangler deploy --dry-run --env=\"\" --outdir apps/worker/dist",
-    "deploy": "pnpm db:migrate:production && wrangler deploy --env production",
+    "build": "pnpm --filter @uni-conf/types build && pnpm --filter @uni-conf/web build",
+    "deploy": "pnpm db:migrate:production && pnpm --filter @uni-conf/web deploy",
     "db:migrate": "pnpm db:migrate:local",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "db:migrate:production": "wrangler d1 migrations apply DB --env production --remote",
+    "db:migrate:local": "node scripts/apply-d1-migrations.mjs --local",
+    "db:migrate:production": "node scripts/apply-d1-migrations.mjs --remote",
     "catalogs:refresh": "node scripts/generate-rule-set-catalogs.mjs",
     "smoke": "node scripts/smoke-deployment.mjs",
     "test": "pnpm -r test",
@@ -34,10 +33,10 @@
     }
   },
   "devDependencies": {
+    "cf": "^1.1.0",
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
     "prettier": "catalog:",
-    "typescript": "catalog:",
-    "wrangler": "^4.173.1"
+    "typescript": "catalog:"
   }
 }

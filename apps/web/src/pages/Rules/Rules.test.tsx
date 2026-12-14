@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import type { ProxyRule } from '@uni-conf/types'
 import i18n from '@/i18n'
+import { Toaster } from '@/components/ui/Toast/Toaster'
 import { Rules } from './Rules'
 
 const stores = vi.hoisted(() => ({
@@ -117,28 +118,17 @@ describe('Rules filters', () => {
     expect(alert).toHaveTextContent('Line 4: unsupported option “script”.')
     expect(alert).toHaveTextContent('Fix or remove every invalid line before saving.')
     expect(stores.rules.batchAddRules).not.toHaveBeenCalled()
-    expect(screen.getByRole('region', { name: 'Batch target-client impact' }))
-      .toHaveTextContent('4 candidate lines: 1 valid, 3 invalid')
   })
 
-  it('summarizes batch conversions, omissions, and unsupported rules by client', async () => {
+  it('supports moving a rule directly to top and bottom', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter><Rules /></MemoryRouter>)
 
-    await user.click(await screen.findByRole('button', { name: 'Batch Add Manual Rules' }))
-    await user.type(
-      screen.getByRole('textbox', { name: 'Rule Text' }),
-      'PORT,443,PROXY,no-resolve{enter}DOMAIN-SUFFIX,example.com,PROXY{enter}NETWORK,icmp,PROXY',
-    )
+    await user.click(screen.getAllByTitle('Move to top')[2]!)
+    expect(stores.rules.reorderRules).toHaveBeenCalledWith(['legacy', 'github', 'lan'])
 
-    const impact = screen.getByRole('region', { name: 'Batch target-client impact' })
-    expect(impact).toHaveTextContent('3 candidate lines: 3 valid, 0 invalid')
-    expect(within(within(impact).getByRole('row', { name: /Mihomo/ }))
-      .getAllByRole('cell').map(cell => cell.textContent)).toEqual(['1', '1', '0', '1', '1'])
-    expect(within(within(impact).getByRole('row', { name: /sing-box/ }))
-      .getAllByRole('cell').map(cell => cell.textContent)).toEqual(['3', '0', '0', '0', '1'])
-    expect(within(within(impact).getByRole('row', { name: /QuantumultX/ }))
-      .getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0', '1', '0', '2', '1'])
+    await user.click(screen.getAllByTitle('Move to bottom')[0]!)
+    expect(stores.rules.reorderRules).toHaveBeenCalledWith(['lan', 'legacy', 'github'])
   })
 
   it('validates semantic payloads before single or batch API calls', async () => {
@@ -166,42 +156,6 @@ describe('Rules filters', () => {
       'Line 1: Enter a valid IPv4 CIDR, such as 10.0.0.0/8.',
     )
     expect(stores.rules.batchAddRules).not.toHaveBeenCalled()
-  })
-
-  it('previews exact target-client conversions and omissions before saving', async () => {
-    const user = userEvent.setup()
-    render(<MemoryRouter><Rules /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Manual Rule' }))
-    const editor = screen.getByRole('dialog', { name: 'Add Manual Rule' })
-    await user.selectOptions(within(editor).getByLabelText('Rule Type'), 'PORT')
-    await user.type(within(editor).getByLabelText('Match Value'), '443')
-
-    await user.click(within(editor).getByText('Target client result'))
-    expect(within(editor).getByRole('article', { name: 'Mihomo / Clash.Meta: Convert' }))
-      .toHaveTextContent('PORT,443 → DST-PORT,443')
-    expect(within(editor).getByRole('article', { name: 'Surge: Convert' }))
-      .toHaveTextContent('PORT,443 → DEST-PORT,443')
-    expect(within(editor).getByRole('article', { name: 'QuantumultX: Unsupported' }))
-      .toHaveTextContent('PORT,443 → Not exported')
-
-    await user.selectOptions(within(editor).getByLabelText('Rule Type'), 'DOMAIN-SUFFIX')
-    await user.clear(within(editor).getByLabelText('Match Value'))
-    await user.type(within(editor).getByLabelText('Match Value'), 'example.com')
-    expect(within(editor).getByRole('article', { name: 'QuantumultX: Convert' }))
-      .toHaveTextContent('DOMAIN-SUFFIX,example.com → HOST-SUFFIX,example.com')
-
-    await user.selectOptions(within(editor).getByLabelText('Rule Type'), 'IP-CIDR')
-    await user.clear(within(editor).getByLabelText('Match Value'))
-    await user.type(within(editor).getByLabelText('Match Value'), '10.0.0.0/8')
-    await user.click(within(editor).getByRole('checkbox', { name: 'No Resolve' }))
-    expect(within(editor).getByRole('article', { name: 'QuantumultX: Partial' }))
-      .toHaveTextContent('This target does not support per-rule DNS resolution control, so the option is omitted.')
-    const singBoxResult = within(editor).getByRole('article', { name: 'sing-box: Full' })
-    expect(singBoxResult)
-      .toHaveTextContent('No option is needed; this target does not resolve DNS solely to match this rule.')
-    expect(singBoxResult)
-      .toHaveTextContent('IP-CIDR,10.0.0.0/8,no-resolve → IP-CIDR,10.0.0.0/8')
   })
 
   it('keeps unsaved rule edits until discarding is confirmed', async () => {
@@ -277,16 +231,21 @@ describe('Rules filters', () => {
     stores.rules.updateRule.mockRejectedValueOnce(new Error('toggle failed'))
     stores.rules.reorderRules.mockRejectedValueOnce(new Error('stale order'))
     const user = userEvent.setup()
-    render(<MemoryRouter><Rules /></MemoryRouter>)
+    render(<MemoryRouter><Rules /><Toaster /></MemoryRouter>)
 
     await user.click((await screen.findAllByRole('switch'))[0]!)
-    expect(await screen.findByRole('alert')).toHaveTextContent('toggle failed')
+    expect(await screen.findByText('toggle failed')).toBeInTheDocument()
 
     await user.click(screen.getAllByTitle('Move down')[0]!)
-    expect(await screen.findByRole('alert')).toHaveTextContent('stale order')
+    expect(await screen.findByText('stale order')).toBeInTheDocument()
     const orderCells = screen.getAllByText(/^[123]$/).map(cell => cell.textContent)
     expect(orderCells).toEqual(expect.arrayContaining(['1', '2', '3']))
     expect(screen.getByRole('button', { name: 'Delete GitHub API' })).toBeInTheDocument()
+  })
+
+  it('opens the add manual rule dialog immediately when navigated with ?create=1', async () => {
+    render(<MemoryRouter initialEntries={['/rules?create=1']}><Rules /></MemoryRouter>)
+    expect(await screen.findByRole('dialog', { name: 'Add Manual Rule' })).toBeInTheDocument()
   })
 })
 
